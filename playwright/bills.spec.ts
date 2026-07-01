@@ -2,6 +2,22 @@ import { test, expect } from "@playwright/test";
 
 test.describe("R. L. Logistics Transport Bill App E2E Suite", () => {
   test.beforeEach(async ({ page }) => {
+    // Inject a valid mock auth session into localStorage to bypass redirection
+    await page.addInitScript(() => {
+      window.localStorage.setItem(
+        "rl_auth_session",
+        JSON.stringify({
+          user: {
+            name: "Royaldynamo User",
+            email: "royaldynamo128@gmail.com",
+            initials: "RD"
+          },
+          accessToken: "mock_google_oauth_token_spec",
+          expiresAt: Date.now() + 7 * 24 * 60 * 60 * 1000
+        })
+      );
+    });
+
     // Start waiting for the bills API response to avoid race conditions with initial data loading
     const billsResponsePromise = page.waitForResponse("**/api/bills");
     // Navigate to the main billing dashboard
