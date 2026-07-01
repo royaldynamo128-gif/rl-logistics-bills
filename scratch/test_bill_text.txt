@@ -1,0 +1,26 @@
+R. L. LOGISTICS
+
+EXPORT VERIFICATION TEST CLIENT
+
+Bill No: 8999
+
+ADDRESS LINE 1
+
+Date: 1/7/2026
+Vehicle No: MH-12-GG-1234
+
+LOGISTICS DELIVERY UNIT
+
+10
+
+2000
+
+20000
+
+Total Amount: 20000
+Rupees Twenty Thousand Only
+
+Advance: 0
+Balance: 20000
+
+
