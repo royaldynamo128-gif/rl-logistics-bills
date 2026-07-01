@@ -3,7 +3,7 @@ import withBundleAnalyzer from "@next/bundle-analyzer";
 import path from "path";
 
 const nextConfig: NextConfig = {
-  allowedDevOrigins: ["10.247.200.36", "localhost:3000", "*.lhr.life", "*.serveousercontent.com", "*.trycloudflare.com"],
+  allowedDevOrigins: ["10.247.200.36", "localhost:3000", "test.jgcjgjg.shop", "*.lhr.life", "*.serveousercontent.com", "*.trycloudflare.com"],
   serverExternalPackages: ["node:sqlite"],
 };
 

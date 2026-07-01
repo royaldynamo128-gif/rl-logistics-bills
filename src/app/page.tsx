@@ -124,17 +124,16 @@ export default function BillApp() {
     // window.google?.accounts?.id?.prompt()
   }
 
-  // Collapsible Past Bills history state
   const [historyExpanded, setHistoryExpanded] = useState<boolean>(() => {
     try {
       if (typeof window !== "undefined") {
         const saved = localStorage.getItem("rl_history_expanded")
-        return saved === "true"
+        return saved === null ? true : saved === "true"
       }
     } catch (e) {
       console.warn("localStorage not accessible:", e)
     }
-    return false
+    return true
   })
 
   useEffect(() => {
