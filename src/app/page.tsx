@@ -22,6 +22,9 @@ import {
 import { numberToWordsIndian } from "@/lib/numberToWords"
 import { ProfileMenu } from "@/components/ui/profile-menu"
 import { CalculatorWindow } from "@/components/ui/calculator"
+import { ProtectedRoute } from "@/components/auth/protected-route"
+import { useAuth } from "@/components/providers/auth-provider"
+import { useDriveBackgroundService } from "@/lib/drive-service"
 
 interface BillItem {
   no: string;
@@ -83,48 +86,61 @@ export default function BillApp() {
   // ── Calculator window state ──────────────────────────────
   const [calcOpen, setCalcOpen] = useState<boolean>(false)
 
-  // ── Profile / user state ─────────────────────────────────
-  const [displayName, setDisplayName] = useState<string>("Owner")
+  // ── Auth integration ────────────────────────────────────
+  const { user, accessToken, logout, switchAccount, updateDisplayName } = useAuth()
 
-  const userProfile = {
-    displayName,
-    email: "",
-    initials: displayName
-      .split(" ")
-      .map((w) => w[0])
-      .join("")
-      .toUpperCase()
-      .slice(0, 2) || "U",
-  }
+  const userProfile = user
+    ? {
+        displayName: user.name,
+        email: user.email,
+        initials: user.initials,
+      }
+    : {
+        displayName: "Owner",
+        email: "",
+        initials: "O",
+      }
 
-  const handleChangeDisplayName = (name: string) => {
-    setDisplayName(name)
-    try { localStorage.setItem("rl_display_name", name) } catch {}
-    toast.success(`Display name updated to "${name}"`)
-  }
-
-  const handleLogout = () => {
-    toast.info("Logging out…")
-    // Google sign-out would be triggered here via gapi
-    setTimeout(() => {
-      window.location.reload()
-    }, 1200)
-  }
-
-  const handleSwitchAccount = () => {
-    toast.info("Opening Google account switcher…")
-    // Re-trigger Google OAuth prompt with account selection
-    // window.google?.accounts?.id?.prompt()
-  }
+  // ── Google Drive background service ──────────────────────
+  const { triggerBackup, uploadExport } = useDriveBackgroundService({
+    accessToken,
+    onBackupReady: () => {
+      if (bills.length === 0) return null
+      try {
+        const backupString = JSON.stringify(bills)
+        return new Blob([backupString], { type: "application/json" })
+      } catch (err) {
+        console.error("[Drive] Failed to serialize backup", err)
+        return null
+      }
+    },
+    onRestoreData: async (jsonText) => {
+      try {
+        const restoredBills = JSON.parse(jsonText)
+        if (Array.isArray(restoredBills)) {
+          const res = await fetch("/api/bills/seed", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ bills: restoredBills }),
+          })
+          if (res.ok) {
+            toast.success("Database restored successfully from Google Drive backup")
+            fetchBills()
+          } else {
+            console.warn("[Drive] Failed to write restored bills to database")
+          }
+        }
+      } catch (err) {
+        console.error("[Drive] Failed to restore backup", err)
+      }
+    },
+  })
 
   const [historyExpanded, setHistoryExpanded] = useState<boolean>(true)
 
   // Hydrate client-only localStorage state variables after mounting
   useEffect(() => {
     try {
-      const savedName = localStorage.getItem("rl_display_name")
-      if (savedName) setDisplayName(savedName)
-
       const savedHistory = localStorage.getItem("rl_history_expanded")
       if (savedHistory !== null) {
         setHistoryExpanded(savedHistory === "true")
@@ -427,6 +443,7 @@ export default function BillApp() {
 
       toast.success(selectedBillId ? "Bill updated successfully" : "Bill saved successfully")
       await fetchBills()
+      triggerBackup()
       
       // If newly saved, load it so ID is set
       if (!selectedBillId && data.id) {
@@ -453,7 +470,8 @@ export default function BillApp() {
       if (selectedBillId === id) {
         resetForm()
       }
-      fetchBills()
+      await fetchBills()
+      triggerBackup()
     } catch (error: any) {
       toast.error("Error deleting bill: " + error.message)
     }
@@ -496,6 +514,14 @@ export default function BillApp() {
       console.log("[App] download link clicked and removed");
 
       toast.success("PNG image downloaded successfully", { id: "png-export" })
+      
+      // Upload exported PNG to Google Drive in the background
+      fetch(dataUrl)
+        .then((res) => res.blob())
+        .then((blob) => {
+          uploadExport(blob, `RL_Logistics_Bill_${billNumber || "Draft"}.png`)
+        })
+        .catch((err) => console.warn("[Drive] Failed to upload PNG export", err))
     } catch (error: any) {
       toast.error("Failed to export PNG: " + error.message, { id: "png-export" })
     }
@@ -539,6 +565,14 @@ export default function BillApp() {
       console.log("[App] JPG download link clicked and removed");
 
       toast.success("JPG image downloaded successfully", { id: "jpg-export" })
+
+      // Upload exported JPG to Google Drive in the background
+      fetch(dataUrl)
+        .then((res) => res.blob())
+        .then((blob) => {
+          uploadExport(blob, `RL_Logistics_Bill_${billNumber || "Draft"}.jpg`)
+        })
+        .catch((err) => console.warn("[Drive] Failed to upload JPG export", err))
     } catch (error: any) {
       toast.error("Failed to export JPG: " + error.message, { id: "jpg-export" })
     }
@@ -628,6 +662,14 @@ export default function BillApp() {
       pdf.save(`RL_Logistics_Bill_${billNumber || "Draft"}.pdf`)
 
       toast.success("A4 PDF downloaded successfully", { id: "pdf-export" })
+
+      // Upload exported PDF to Google Drive in the background
+      try {
+        const pdfBlob = pdf.output("blob")
+        uploadExport(pdfBlob, `RL_Logistics_Bill_${billNumber || "Draft"}.pdf`)
+      } catch (err) {
+        console.warn("[Drive] Failed to upload PDF export", err)
+      }
     } catch (error: any) {
       console.error("[App] PDF generation caught error:", error)
       toast.error("Failed to export PDF: " + error.message, { id: "pdf-export" })
@@ -889,8 +931,9 @@ export default function BillApp() {
   }
 
   return (
-    <div className="min-h-screen bg-zinc-950 text-zinc-100 flex flex-col font-sans select-none">
-      {/* Top Application Header */}
+    <ProtectedRoute>
+      <div className="min-h-screen bg-zinc-950 text-zinc-100 flex flex-col font-sans select-none">
+        {/* Top Application Header */}
       <header className="border-b border-zinc-900 bg-zinc-950 py-2.5 px-4 lg:py-3.5 lg:px-6 sticky top-0 z-30 shadow-md">
         <div className="flex justify-between items-center max-w-7xl mx-auto">
           {/* Brand */}
@@ -938,9 +981,9 @@ export default function BillApp() {
             {/* Profile avatar menu */}
             <ProfileMenu
               profile={userProfile}
-              onLogout={handleLogout}
-              onSwitchAccount={handleSwitchAccount}
-              onChangeDisplayName={handleChangeDisplayName}
+              onLogout={logout}
+              onSwitchAccount={switchAccount}
+              onChangeDisplayName={updateDisplayName}
             />
           </div>
         </div>
@@ -1459,5 +1502,6 @@ export default function BillApp() {
         })}
       </div>
     </div>
+    </ProtectedRoute>
   )
 }
