@@ -84,14 +84,7 @@ export default function BillApp() {
   const [calcOpen, setCalcOpen] = useState<boolean>(false)
 
   // ── Profile / user state ─────────────────────────────────
-  const [displayName, setDisplayName] = useState<string>(() => {
-    try {
-      if (typeof window !== "undefined") {
-        return localStorage.getItem("rl_display_name") || "Owner"
-      }
-    } catch {}
-    return "Owner"
-  })
+  const [displayName, setDisplayName] = useState<string>("Owner")
 
   const userProfile = {
     displayName,
@@ -124,17 +117,22 @@ export default function BillApp() {
     // window.google?.accounts?.id?.prompt()
   }
 
-  const [historyExpanded, setHistoryExpanded] = useState<boolean>(() => {
+  const [historyExpanded, setHistoryExpanded] = useState<boolean>(true)
+
+  // Hydrate client-only localStorage state variables after mounting
+  useEffect(() => {
     try {
-      if (typeof window !== "undefined") {
-        const saved = localStorage.getItem("rl_history_expanded")
-        return saved === null ? true : saved === "true"
+      const savedName = localStorage.getItem("rl_display_name")
+      if (savedName) setDisplayName(savedName)
+
+      const savedHistory = localStorage.getItem("rl_history_expanded")
+      if (savedHistory !== null) {
+        setHistoryExpanded(savedHistory === "true")
       }
     } catch (e) {
-      console.warn("localStorage not accessible:", e)
+      console.warn("localStorage hydration failed:", e)
     }
-    return true
-  })
+  }, [])
 
   useEffect(() => {
     try {
