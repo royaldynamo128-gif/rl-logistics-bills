@@ -1,130 +1,222 @@
-import { NextResponse } from "next/server";
-import { getBillById, updateBill, deleteBill, getBillByNumber } from "@/lib/db";
+import { NextResponse } from "next/server"
+import { getServerSession, authOptions } from "@/lib/auth-options"
+import { prisma } from "@/lib/prisma"
+import { z } from "zod"
 
+const billItemSchema = z.object({
+  no: z.string(),
+  particulars: z.string(),
+  loading_date: z.string().default(""),
+  weight_mt: z.coerce.number().nonnegative().default(0),
+  rate_per_mt: z.coerce.number().nonnegative().default(0),
+  amount_rs: z.coerce.number().nonnegative().default(0),
+  amount_p: z.coerce.number().nonnegative().default(0),
+})
+
+const billUpdateSchema = z.object({
+  bill_number: z.coerce.number().int().positive(),
+  bill_date: z.string().min(1, "Bill date is required"),
+  client_name: z.string().min(1, "Client name is required"),
+  vehicle_no: z.string().min(1, "Vehicle number is required"),
+  service_tax_payer: z.enum(["consignor", "consignee", ""]).default(""),
+  total_amount: z.coerce.number().nonnegative(),
+  advance_amount: z.coerce.number().nonnegative(),
+  balance_amount: z.coerce.number().nonnegative(),
+  amount_in_words: z.string().default(""),
+  items: z.array(billItemSchema),
+})
+
+/**
+ * GET: Fetch a single bill details
+ */
 export async function GET(
   request: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
+  const session = await getServerSession(authOptions)
+  const userId = session?.userId || "guest"
+
   try {
-    const resolvedParams = await params;
-    const id = Number(resolvedParams.id);
-    if (isNaN(id)) {
-      return NextResponse.json({ error: "Invalid ID parameter" }, { status: 400 });
-    }
-    const bill = getBillById(id);
+    const resolvedParams = await params
+    const id = resolvedParams.id
+
+    const bill = await prisma.bill.findFirst({
+      where: { id, isDeleted: false, userId },
+    })
+
     if (!bill) {
-      return NextResponse.json({ error: "Bill not found" }, { status: 404 });
+      return NextResponse.json({ error: "Bill not found" }, { status: 404 })
     }
-    return NextResponse.json(bill);
+
+    return NextResponse.json({
+      id: bill.id,
+      bill_number: bill.billNumber,
+      bill_date: bill.billDate,
+      client_name: bill.client_name,
+      vehicle_no: bill.vehicleNo,
+      service_tax_payer: bill.serviceTaxPayer,
+      total_amount: bill.totalAmount,
+      advance_amount: bill.advanceAmount,
+      balance_amount: bill.balanceAmount,
+      amount_in_words: bill.amountInWords,
+      items_json: bill.itemsJson,
+    })
   } catch (error: any) {
-    console.error("GET /api/bills/[id] error:", error);
+    console.error("[API Bill GET ID] Failed:", error)
     return NextResponse.json(
       { error: "Failed to fetch bill", details: error.message },
       { status: 500 }
-    );
+    )
   }
 }
 
+/**
+ * PUT: Update a specific bill details
+ */
 export async function PUT(
   request: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
+  const session = await getServerSession(authOptions)
+  const targetUserId = session?.userId || "guest"
+  
   try {
-    const resolvedParams = await params;
-    const id = Number(resolvedParams.id);
-    if (isNaN(id)) {
-      return NextResponse.json({ error: "Invalid ID parameter" }, { status: 400 });
-    }
+    const resolvedParams = await params
+    const id = resolvedParams.id
 
-    const currentBill = getBillById(id);
+    const currentBill = await prisma.bill.findFirst({
+      where: { id, isDeleted: false, userId: targetUserId },
+    })
+
     if (!currentBill) {
-      return NextResponse.json({ error: "Bill not found" }, { status: 404 });
+      return NextResponse.json({ error: "Bill not found" }, { status: 404 })
     }
 
-    const body = await request.json();
-    const {
-      bill_number,
-      bill_date,
-      client_name,
-      vehicle_no,
-      service_tax_payer,
-      total_amount,
-      advance_amount,
-      balance_amount,
-      amount_in_words,
-      items,
-    } = body;
-
-    // Simple validation
-    if (!bill_number || !bill_date || !client_name || !vehicle_no) {
+    const body = await request.json()
+    const result = billUpdateSchema.safeParse(body)
+    if (!result.success) {
       return NextResponse.json(
-        { error: "Missing required fields" },
+        { error: "Validation failed", details: result.error.format() },
         { status: 400 }
-      );
+      )
     }
 
-    const bNum = Number(bill_number);
-    if (isNaN(bNum)) {
-      return NextResponse.json({ error: "Bill number must be an integer" }, { status: 400 });
-    }
+    const val = result.data
 
-    // Check duplicate bill number (excluding current bill)
-    const existing = getBillByNumber(bNum);
-    if (existing && existing.id !== id) {
-      return NextResponse.json(
-        { error: `Bill number ${bNum} is already assigned to another bill.` },
-        { status: 409 }
-      );
-    }
+    await prisma.$transaction(async (tx) => {
+      // 1. Check duplicate bill number (excluding current bill) for this user
+      const existing = await tx.bill.findUnique({
+        where: {
+          billNumber_userId: {
+            billNumber: val.bill_number,
+            userId: targetUserId,
+          }
+        },
+      })
+      if (existing && existing.id !== id) {
+        throw new Error(`Bill number ${val.bill_number} is already assigned to another bill.`)
+      }
 
-    const items_json = JSON.stringify(items || []);
+      // 2. Fetch or create Customer automatically
+      const customerNameNormalized = val.client_name.trim().toUpperCase()
+      let customer = await tx.customer.findUnique({
+        where: { name: customerNameNormalized },
+      })
 
-    updateBill(id, {
-      bill_number: bNum,
-      bill_date,
-      client_name,
-      vehicle_no,
-      service_tax_payer: service_tax_payer || "",
-      total_amount: Number(total_amount) || 0,
-      advance_amount: Number(advance_amount) || 0,
-      balance_amount: Number(balance_amount) || 0,
-      amount_in_words: amount_in_words || "",
-      items_json,
-    });
+      if (!customer) {
+        customer = await tx.customer.create({
+          data: {
+            name: customerNameNormalized,
+            address: val.client_name,
+            userId: targetUserId,
+          },
+        })
+      }
 
-    return NextResponse.json({ success: true });
+      // 3. Update the bill
+      await tx.bill.update({
+        where: { id },
+        data: {
+          billNumber: val.bill_number,
+          billDate: val.bill_date,
+          client_name: val.client_name,
+          vehicleNo: val.vehicle_no,
+          serviceTaxPayer: val.service_tax_payer,
+          totalAmount: val.total_amount,
+          advanceAmount: val.advance_amount,
+          balanceAmount: val.balance_amount,
+          amountInWords: val.amount_in_words,
+          itemsJson: JSON.stringify(val.items),
+          customerId: customer.id,
+        },
+      })
+
+      // 4. Log the activity
+      await tx.activityLog.create({
+        data: {
+          userId: targetUserId,
+          action: "UPDATE_BILL",
+          details: JSON.stringify({ billId: id, billNumber: val.bill_number }),
+        },
+      })
+    })
+
+    return NextResponse.json({ success: true })
   } catch (error: any) {
-    console.error("PUT /api/bills/[id] error:", error);
+    console.error("[API Bill PUT ID] Failed:", error)
+    const status = error.message.includes("already assigned") ? 409 : 500
     return NextResponse.json(
       { error: "Failed to update bill", details: error.message },
-      { status: 500 }
-    );
+      { status }
+    )
   }
 }
 
+/**
+ * DELETE: Soft delete a specific bill
+ */
 export async function DELETE(
   request: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
+  const session = await getServerSession(authOptions)
+  const targetUserId = session?.userId || "guest"
+
   try {
-    const resolvedParams = await params;
-    const id = Number(resolvedParams.id);
-    if (isNaN(id)) {
-      return NextResponse.json({ error: "Invalid ID parameter" }, { status: 400 });
-    }
+    const resolvedParams = await params
+    const id = resolvedParams.id
 
-    const currentBill = getBillById(id);
+    const currentBill = await prisma.bill.findFirst({
+      where: { id, isDeleted: false, userId: targetUserId },
+    })
+
     if (!currentBill) {
-      return NextResponse.json({ error: "Bill not found" }, { status: 404 });
+      return NextResponse.json({ error: "Bill not found" }, { status: 404 })
     }
 
-    deleteBill(id);
-    return NextResponse.json({ success: true });
+    await prisma.$transaction(async (tx) => {
+      // Perform soft delete
+      await tx.bill.update({
+        where: { id },
+        data: { isDeleted: true },
+      })
+
+      // Log the activity
+      await tx.activityLog.create({
+        data: {
+          userId: targetUserId,
+          action: "DELETE_BILL",
+          details: JSON.stringify({ billId: id, billNumber: currentBill.billNumber }),
+        },
+      })
+    })
+
+    return NextResponse.json({ success: true })
   } catch (error: any) {
-    console.error("DELETE /api/bills/[id] error:", error);
+    console.error("[API Bill DELETE ID] Failed:", error)
     return NextResponse.json(
       { error: "Failed to delete bill", details: error.message },
       { status: 500 }
-    );
+    )
   }
 }

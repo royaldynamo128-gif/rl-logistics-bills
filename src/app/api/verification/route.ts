@@ -1,135 +1,83 @@
 import { NextResponse } from "next/server"
-import { sqliteTable, text, integer } from "drizzle-orm/sqlite-core"
-import { getTableColumns } from "drizzle-orm"
-import { initTRPC } from "@trpc/server"
-import { create, insert, search } from "@orama/orama"
+import { prisma } from "@/lib/prisma"
 import sharp from "sharp"
-import { render } from "@react-email/components"
-import * as React from "react"
-import { betterAuth } from "better-auth"
-
-// 1. Drizzle ORM Schema test
-const usersTable = sqliteTable("users_test", {
-  id: integer("id").primaryKey(),
-  name: text("name").notNull(),
-})
-
-// 2. React Email template test
-function MockEmail() {
-  return React.createElement("div", null, "Hello from React Email Verification!")
-}
+import { getServerSession, authOptions } from "@/lib/auth-options"
+import fs from "fs/promises"
+import path from "path"
 
 export async function GET() {
   const report: Record<string, { status: "PASS" | "FAIL"; details?: string; error?: string }> = {}
 
-  // 1. Drizzle ORM Test
+  // 1. Prisma & SQLite database verification
   try {
-    const columns = getTableColumns(usersTable)
-    if (columns.id && columns.name) {
-      report["Drizzle ORM"] = { status: "PASS", details: "Schema compiling and column mapping works" }
-    } else {
-      throw new Error("Failed to map schema columns")
+    const userCount = await prisma.user.count()
+    const billCount = await prisma.bill.count()
+    const customerCount = await prisma.customer.count()
+    
+    report["Prisma ORM"] = {
+      status: "PASS",
+      details: `Database connected. Counts: Users=${userCount}, Bills=${billCount}, Customers=${customerCount}`,
     }
-  } catch (err: unknown) {
-    const errMsg = err instanceof Error ? err.message : String(err)
-    report["Drizzle ORM"] = { status: "FAIL", error: errMsg }
+  } catch (err: any) {
+    report["Prisma ORM"] = { status: "FAIL", error: err.message }
   }
 
-  // 2. tRPC Server Test
+  // 2. NextAuth Configuration verification
   try {
-    const t = initTRPC.create()
-    const appRouter = t.router({
-      verify: t.procedure.query(() => ({ ok: true, msg: "tRPC server functional" })),
-    })
-    const caller = appRouter.createCaller({})
-    const result = await caller.verify()
-    if (result.ok) {
-      report["tRPC"] = { status: "PASS", details: "In-memory query caller successful" }
-    } else {
-      throw new Error("tRPC query returned unexpected result")
+    const session = await getServerSession(authOptions)
+    report["NextAuth Session"] = {
+      status: "PASS",
+      details: session ? `Active session found for user: ${session.user?.email}` : "No active session, login required",
     }
-  } catch (err: unknown) {
-    const errMsg = err instanceof Error ? err.message : String(err)
-    report["tRPC"] = { status: "FAIL", error: errMsg }
+  } catch (err: any) {
+    report["NextAuth Session"] = { status: "FAIL", error: err.message }
   }
 
-  // 3. Orama Search Test
+  // 3. Sharp Image generation check
   try {
-    const db = await create({
-      schema: {
-        name: "string",
-        category: "string",
-      },
-    })
-    await insert(db, { name: "Orama Search Engine", category: "Verification" })
-    const results = await search(db, { term: "Orama" })
-    if (results.count > 0) {
-      report["Orama"] = { status: "PASS", details: `Indexed and successfully searched document (found ${results.count})` }
-    } else {
-      throw new Error("No documents found in index")
-    }
-  } catch (err: unknown) {
-    const errMsg = err instanceof Error ? err.message : String(err)
-    report["Orama"] = { status: "FAIL", error: errMsg }
-  }
-
-  // 4. Sharp Image processing
-  try {
-    // Generate a simple 10x10 green PNG image in memory
-    const imageBuffer = await sharp({
+    const buffer = await sharp({
       create: {
         width: 10,
         height: 10,
         channels: 4,
-        background: { r: 0, g: 255, b: 0, alpha: 1 },
+        background: { r: 255, g: 0, b: 0, alpha: 1 },
       },
     })
       .png()
       .toBuffer()
 
-    const metadata = await sharp(imageBuffer).metadata()
+    const metadata = await sharp(buffer).metadata()
     if (metadata.width === 10 && metadata.format === "png") {
-      report["Sharp"] = { status: "PASS", details: "10x10 image created and metadata read successfully" }
+      report["Sharp Processing"] = { status: "PASS", details: "Sharp PNG creation successful" }
     } else {
-      throw new Error("Image metadata verification failed")
+      throw new Error("Metadata check failed")
     }
-  } catch (err: unknown) {
-    const errMsg = err instanceof Error ? err.message : String(err)
-    report["Sharp"] = { status: "FAIL", error: errMsg }
+  } catch (err: any) {
+    report["Sharp Processing"] = { status: "FAIL", error: err.message }
   }
 
-  // 5. React Email rendering
+  // 4. File Storage check
   try {
-    const html = await render(React.createElement(MockEmail))
-    if (html.includes("React Email Verification")) {
-      report["React Email"] = { status: "PASS", details: "React component rendered to HTML string successfully" }
-    } else {
-      throw new Error("HTML string missing expected text")
+    const localDir = path.join(process.cwd(), "public", "exports")
+    await fs.mkdir(localDir, { recursive: true })
+    const formats = ["PDF", "PNG", "JPG"]
+    for (const f of formats) {
+      await fs.mkdir(path.join(localDir, f), { recursive: true })
     }
-  } catch (err: unknown) {
-    const errMsg = err instanceof Error ? err.message : String(err)
-    report["React Email"] = { status: "FAIL", error: errMsg }
+    report["File Storage"] = { status: "PASS", details: "Local public/exports subdirectories verified and active" }
+  } catch (err: any) {
+    report["File Storage"] = { status: "FAIL", error: err.message }
   }
 
-  // 6. Better Auth init check
-  try {
-    const auth = betterAuth({
-      // We pass a mock/temporary secret and options to verify instantiating the class works
-      secret: "VERIFICATION_SECRET_1234567890123456",
-      database: {
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        db: {} as any, // Mock database object
-        type: "sqlite",
-      },
-    })
-    if (auth && typeof auth.handler === "function") {
-      report["Better Auth"] = { status: "PASS", details: "Auth instance created with route handlers" }
-    } else {
-      throw new Error("Auth instance or handler undefined")
-    }
-  } catch (err: unknown) {
-    const errMsg = err instanceof Error ? err.message : String(err)
-    report["Better Auth"] = { status: "FAIL", error: errMsg }
+  // 5. Environment vars verification
+  const oauthConfigured =
+    process.env.GOOGLE_CLIENT_ID &&
+    process.env.GOOGLE_CLIENT_ID !== "mock_client_id_placeholder.apps.googleusercontent.com"
+  report["Google OAuth Config"] = {
+    status: oauthConfigured ? "PASS" : "FAIL",
+    details: oauthConfigured
+      ? "Google credentials active"
+      : "Placeholder Google client ID in use. Setup required for production.",
   }
 
   return NextResponse.json(report)

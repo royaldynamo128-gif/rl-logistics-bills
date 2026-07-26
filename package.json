@@ -25,8 +25,10 @@
     "@mdx-js/loader": "^3.1.1",
     "@mdx-js/react": "^3.1.1",
     "@mux/mux-player-react": "^3.13.0",
+    "@next-auth/prisma-adapter": "^1.0.7",
     "@next/mdx": "^16.2.9",
     "@orama/orama": "^3.1.18",
+    "@prisma/client": "^6.19.3",
     "@react-email/components": "^1.0.12",
     "@react-three/drei": "^10.7.7",
     "@react-three/fiber": "^9.6.1",
@@ -54,6 +56,7 @@
     "embla-carousel-react": "^8.6.0",
     "framer-motion": "file:/home/rai/local-ui-ux/motion/motion-main/packages/framer-motion",
     "geist": "file:/home/rai/local-ui-ux/geist-font/geist-font-main/packages/next",
+    "googleapis": "^173.0.0",
     "gsap": "^3.15.0",
     "howler": "^2.2.4",
     "html-to-image": "^1.11.13",
@@ -67,6 +70,7 @@
     "matter-js": "^0.20.0",
     "motion": "file:/home/rai/local-ui-ux/motion/motion-main/packages/motion",
     "next": "16.2.9",
+    "next-auth": "^4.24.14",
     "next-pwa": "^5.6.0",
     "next-seo": "file:/home/rai/local-ui-ux/next-seo/next-seo-main",
     "next-themes": "^0.4.6",
@@ -125,11 +129,21 @@
     "eslint-config-next": "16.2.9",
     "eslint-plugin-storybook": "^10.4.6",
     "playwright": "^1.61.1",
+    "prisma": "^6.19.3",
     "storybook": "^10.4.6",
     "style-dictionary": "^5.5.0",
     "tailwindcss": "^4",
     "typescript": "^5",
     "vite": "^8.1.2",
     "vitest": "^4.1.9"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "@prisma/engines",
+      "prisma",
+      "esbuild",
+      "@electric-sql/pglite",
+      "sharp"
+    ]
   }
 }

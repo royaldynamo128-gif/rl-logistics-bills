@@ -9,5 +9,8 @@ allowBuilds:
   better-auth: true
   "@better-auth/cli": true
   puppeteer: true
+  '@prisma/engines': true
+  prisma: true
+  '@prisma/client': true
 minimumReleaseAgeExclude:
   - vite@8.1.2

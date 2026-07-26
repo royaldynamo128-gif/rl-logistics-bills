@@ -31,7 +31,7 @@ export function LoginView() {
 
         {/* Google Sign In Button */}
         <button
-          onClick={login}
+          onClick={() => login("google")}
           disabled={isLoading}
           id="google-signin-btn"
           className="w-full flex items-center justify-center gap-3 bg-zinc-100 hover:bg-white text-zinc-900 font-bold py-3 px-4 rounded-xl text-sm transition-all duration-200 cursor-pointer shadow-lg active:scale-[0.98] disabled:opacity-70 disabled:cursor-not-allowed group"
@@ -63,7 +63,17 @@ export function LoginView() {
               />
             </svg>
           )}
-          {isLoading ? "Signing in..." : "Sign in with Google"}
+          {isLoading ? "Signing in..." : "Continue with Google"}
+        </button>
+        
+        {/* Continue as Guest */}
+        <button
+          onClick={() => login("guest")}
+          disabled={isLoading}
+          id="guest-signin-btn"
+          className="w-full mt-3.5 flex items-center justify-center gap-3 bg-zinc-800 hover:bg-zinc-750 text-zinc-200 font-bold py-3 px-4 rounded-xl text-sm transition-all duration-200 cursor-pointer shadow-lg active:scale-[0.98] border border-zinc-700/50 disabled:opacity-70 disabled:cursor-not-allowed group"
+        >
+          Continue as Guest
         </button>
 
       </div>

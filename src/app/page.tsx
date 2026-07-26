@@ -59,6 +59,68 @@ export default function BillApp() {
   const [loading, setLoading] = useState<boolean>(true)
   const [searchQuery, setSearchQuery] = useState<string>("")
   const [selectedBillId, setSelectedBillId] = useState<number | null>(null)
+  const [hasGuestData, setHasGuestData] = useState<boolean>(false)
+  const [exitGuestPromptOpen, setExitGuestPromptOpen] = useState<boolean>(false)
+  const [importGuestPromptOpen, setImportGuestPromptOpen] = useState<boolean>(false)
+  const [importPromptStage, setImportPromptStage] = useState<"ask-import" | "ask-discard">("ask-import")
+  const [guestDeleting, setGuestDeleting] = useState<boolean>(false)
+
+  const handleImportGuestData = async () => {
+    try {
+      const res = await fetch("/api/backup", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "import-guest" }),
+      })
+      if (!res.ok) throw new Error(await res.text())
+      toast.success("Local guest data successfully imported into your Google account!")
+      setHasGuestData(false)
+      setImportGuestPromptOpen(false)
+      fetchBills()
+    } catch (err: any) {
+      toast.error("Failed to import guest data: " + err.message)
+    }
+  }
+
+  const handleDeleteGuestData = async () => {
+    try {
+      setGuestDeleting(true)
+      const res = await fetch("/api/backup", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "delete-guest" }),
+      })
+      if (!res.ok) throw new Error(await res.text())
+      toast.success("Guest workspace data deleted permanently.")
+      setExitGuestPromptOpen(false)
+      setImportGuestPromptOpen(false)
+      setHasGuestData(false)
+      logout()
+    } catch (err: any) {
+      toast.error("Failed to delete guest data: " + err.message)
+    } finally {
+      setGuestDeleting(false)
+    }
+  }
+
+  const handleDeleteGuestDataOnly = async () => {
+    try {
+      setGuestDeleting(true)
+      const res = await fetch("/api/backup", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "delete-guest" }),
+      })
+      if (!res.ok) throw new Error(await res.text())
+      toast.success("Local guest workspace deleted.")
+      setImportGuestPromptOpen(false)
+      setHasGuestData(false)
+    } catch (err: any) {
+      toast.error("Failed to delete guest data: " + err.message)
+    } finally {
+      setGuestDeleting(false)
+    }
+  }
 
   // Form States
   const [billNumber, setBillNumber] = useState<string>("")
@@ -87,7 +149,7 @@ export default function BillApp() {
   const [calcOpen, setCalcOpen] = useState<boolean>(false)
 
   // ── Auth integration ────────────────────────────────────
-  const { user, accessToken, logout, switchAccount, updateDisplayName } = useAuth()
+  const { user, accessToken, login, logout, switchAccount, updateDisplayName } = useAuth()
 
   const userProfile = user
     ? {
@@ -179,6 +241,7 @@ export default function BillApp() {
       const data = await res.json()
       setBills(data.bills || [])
       setNextBillNumber(data.nextBillNumber || 1660)
+      setHasGuestData(data.hasGuestData || false)
       
       // If we are in "Create New" mode, update default bill number
       if (selectedBillId === null) {
@@ -198,6 +261,13 @@ export default function BillApp() {
     const today = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" })
     setBillDate(today)
   }, [])
+
+  useEffect(() => {
+    if (hasGuestData && user && user.email !== "") {
+      setImportGuestPromptOpen(true)
+      setImportPromptStage("ask-import")
+    }
+  }, [hasGuestData, user])
 
   // Sum the actual stored amount fields of all rows
   const calculatedTotal = items.reduce((sum, item) => {
@@ -708,9 +778,9 @@ export default function BillApp() {
     return paise === 0 ? "00" : String(paise).padStart(2, "0")
   }
 
-  // Padding items to 8 items so preview maintains exact height of reference bill
+  // Padding items to 6 items so preview maintains exact height of reference bill
   const paddedItemsForPreview = [...items]
-  while (paddedItemsForPreview.length < 8) {
+  while (paddedItemsForPreview.length < 6) {
     paddedItemsForPreview.push({
       no: "",
       particulars: "",
@@ -809,34 +879,39 @@ export default function BillApp() {
           </div>
 
           {/* Table Rows Container */}
-          <div className="flex-1 grid grid-rows-8 relative">
+          <div className="flex-1 grid grid-rows-6 relative">
             {paddedItemsForPreview.map((item, index) => {
               const itemTotal = (item.amount_rs || 0) + (item.amount_p ? item.amount_p / 100 : 0)
               return (
                 <div
                   key={index}
-                  className="grid grid-cols-[40px_1fr_90px_80px_85px_80px_35px] text-[11px] font-bold text-center items-stretch divide-x divide-[#1b3d6c] h-full"
+                  className="grid grid-cols-[40px_1fr_90px_80px_85px_80px_35px] text-[11px] font-bold text-center items-stretch h-full"
                 >
-                  {/* Underline only on No and Particulars */}
-                  <div className="py-0.5 border-b border-[#1b3d6c]/30 bill-number-font flex items-center justify-center">
+                  {/* No. cell — has border-b (contained within this column) and border-r */}
+                  <div className="py-0.5 border-b border-r border-[#1b3d6c]/40 bill-number-font flex items-center justify-center">
                     {item.no}
                   </div>
-                  <div className="py-0.5 text-left px-2 truncate border-b border-[#1b3d6c]/30 flex items-center">
+                  {/* Particulars cell — has border-b (contained within this column) and border-r */}
+                  <div className="py-0.5 text-left px-2 truncate border-b border-r border-[#1b3d6c]/40 flex items-center">
                     {item.particulars}
                   </div>
-                  {/* Clean grids (no horizontal line) for columns on the right */}
-                  <div className="py-0.5 truncate flex items-center justify-center bill-number-font">
+                  {/* Loading Date — no horizontal line, only border-r */}
+                  <div className="py-0.5 truncate flex items-center justify-center border-r border-[#1b3d6c] bill-number-font">
                     {item.loading_date ? new Date(item.loading_date).toLocaleDateString("en-IN") : ""}
                   </div>
-                  <div className="py-0.5 flex items-center justify-center bill-number-font">
+                  {/* Weight M.T — no horizontal line, only border-r */}
+                  <div className="py-0.5 flex items-center justify-center border-r border-[#1b3d6c] bill-number-font">
                     {item.weight_mt > 0 ? item.weight_mt.toFixed(3) : ""}
                   </div>
-                  <div className="py-0.5 flex items-center justify-center bill-number-font">
+                  {/* Rate Per M.T — no horizontal line, only border-r */}
+                  <div className="py-0.5 flex items-center justify-center border-r border-[#1b3d6c] bill-number-font">
                     {item.rate_per_mt > 0 ? item.rate_per_mt.toFixed(2) : ""}
                   </div>
-                  <div className="py-0.5 text-right pr-2 flex items-center justify-end bill-number-font">
+                  {/* Amount RS — no horizontal line, only border-r */}
+                  <div className="py-0.5 text-right pr-2 flex items-center justify-end border-r border-[#1b3d6c] bill-number-font">
                     {itemTotal > 0 ? formatAmountRS(itemTotal) : ""}
                   </div>
+                  {/* P. (Paisa) — no horizontal line, no right border (outermost) */}
                   <div className="py-0.5 flex items-center justify-center bill-number-font">
                     {itemTotal > 0 ? formatAmountP(itemTotal) : ""}
                   </div>
@@ -984,6 +1059,8 @@ export default function BillApp() {
               onLogout={logout}
               onSwitchAccount={switchAccount}
               onChangeDisplayName={updateDisplayName}
+              onSignInWithGoogle={() => login("google")}
+              onExitGuest={() => setExitGuestPromptOpen(true)}
             />
           </div>
         </div>
@@ -991,6 +1068,106 @@ export default function BillApp() {
 
       {/* Floating Calculator Window */}
       <CalculatorWindow isOpen={calcOpen} onClose={() => setCalcOpen(false)} />
+
+      {/* Exit Guest Session Dialog */}
+      {exitGuestPromptOpen && (
+        <div className="fixed inset-0 bg-black/80 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+          <div className="bg-zinc-900 border border-zinc-800 rounded-2xl w-full max-w-md p-6 shadow-2xl animate-in fade-in zoom-in-95 duration-200">
+            <h3 className="text-base font-extrabold tracking-wide uppercase text-zinc-100 mb-2 select-none">
+              Exit Guest Session?
+            </h3>
+            <p className="text-xs text-zinc-400 leading-relaxed mb-6 select-none">
+              Would you like to keep or delete your local guest bills and customers before returning to the welcome screen?
+            </p>
+            <div className="flex flex-col gap-2 sm:flex-row sm:justify-end">
+              <button
+                onClick={() => setExitGuestPromptOpen(false)}
+                className="order-3 sm:order-1 px-4 py-2 text-xs font-semibold bg-zinc-800 hover:bg-zinc-750 text-zinc-300 rounded-xl transition-all cursor-pointer select-none"
+              >
+                Cancel
+              </button>
+              <button
+                onClick={handleDeleteGuestData}
+                disabled={guestDeleting}
+                className="order-2 px-4 py-2 text-xs font-bold bg-red-600/10 hover:bg-red-600/20 text-red-400 border border-red-500/25 rounded-xl transition-all cursor-pointer disabled:opacity-50 select-none"
+              >
+                {guestDeleting ? "Deleting..." : "Delete Data & Exit"}
+              </button>
+              <button
+                onClick={logout}
+                className="order-1 sm:order-2 px-4 py-2 text-xs font-extrabold bg-zinc-100 hover:bg-white text-zinc-950 rounded-xl transition-all cursor-pointer select-none"
+              >
+                Keep Data & Exit
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Import Guest Data Dialog */}
+      {importGuestPromptOpen && (
+        <div className="fixed inset-0 bg-black/80 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+          <div className="bg-zinc-900 border border-zinc-800 rounded-2xl w-full max-w-md p-6 shadow-2xl animate-in fade-in zoom-in-95 duration-200">
+            {importPromptStage === "ask-import" ? (
+              <>
+                <h3 className="text-base font-extrabold tracking-wide uppercase text-zinc-100 mb-2 select-none">
+                  Import Guest Data?
+                </h3>
+                <p className="text-xs text-zinc-400 leading-relaxed mb-6 select-none">
+                  We found local bills and customers from your guest session. Would you like to import them into your Google account so they are saved to the cloud?
+                </p>
+                <div className="flex flex-col gap-2 sm:flex-row sm:justify-end">
+                  <button
+                    onClick={() => setImportPromptStage("ask-discard")}
+                    className="order-2 sm:order-1 px-4 py-2 text-xs font-semibold bg-zinc-805 hover:bg-zinc-800 text-zinc-300 rounded-xl transition-all cursor-pointer select-none"
+                  >
+                    No, Keep Separate
+                  </button>
+                  <button
+                    onClick={handleImportGuestData}
+                    className="order-1 px-4 py-2 text-xs font-extrabold bg-red-600 hover:bg-red-550 text-white rounded-xl transition-all cursor-pointer select-none"
+                  >
+                    Yes, Import Data
+                  </button>
+                </div>
+              </>
+            ) : (
+              <>
+                <h3 className="text-base font-extrabold tracking-wide uppercase text-zinc-100 mb-2 select-none">
+                  Keep or Discard Guest Data?
+                </h3>
+                <p className="text-xs text-zinc-400 leading-relaxed mb-6 select-none">
+                  Would you like to keep the guest workspace data locally on this computer, or delete it permanently?
+                </p>
+                <div className="flex flex-col gap-2 sm:flex-row sm:justify-end">
+                  <button
+                    onClick={() => setImportPromptStage("ask-import")}
+                    className="order-3 sm:order-1 px-4 py-2 text-xs font-semibold bg-zinc-805 hover:bg-zinc-800 text-zinc-300 rounded-xl transition-all cursor-pointer select-none"
+                  >
+                    Go Back
+                  </button>
+                  <button
+                    onClick={handleDeleteGuestDataOnly}
+                    disabled={guestDeleting}
+                    className="order-2 px-4 py-2 text-xs font-bold bg-red-600/10 hover:bg-red-600/20 text-red-400 border border-red-500/25 rounded-xl transition-all cursor-pointer disabled:opacity-50 select-none"
+                  >
+                    {guestDeleting ? "Deleting..." : "Delete Guest Data"}
+                  </button>
+                  <button
+                    onClick={() => {
+                      setImportGuestPromptOpen(false)
+                      setHasGuestData(false)
+                    }}
+                    className="order-1 sm:order-2 px-4 py-2 text-xs font-extrabold bg-zinc-100 hover:bg-white text-zinc-950 rounded-xl transition-all cursor-pointer select-none"
+                  >
+                    Keep Locally
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Main Content Area */}
       <main className="flex-1 flex flex-col w-full max-w-[1700px] mx-auto p-3 lg:p-6 gap-4 lg:gap-6 min-h-0 bg-zinc-950">

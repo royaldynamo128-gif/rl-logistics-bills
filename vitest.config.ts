@@ -31,6 +31,18 @@ export default defineConfig({
           },
         },
       },
+      {
+        resolve: {
+          alias: {
+            '@': path.resolve(dirname, './src'),
+          },
+        },
+        test: {
+          name: 'backend',
+          environment: 'node',
+          include: ['src/__tests__/**/*.test.ts'],
+        },
+      },
     ],
   },
 });
