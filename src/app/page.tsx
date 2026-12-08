@@ -1,7 +1,7 @@
 "use client"
 
 import * as React from "react"
-import { useState, useEffect, useRef } from "react"
+import { useState, useEffect, useRef, useCallback, useSyncExternalStore } from "react"
 import { toast } from "sonner"
 import {
   Plus,
@@ -37,7 +37,7 @@ interface BillItem {
 }
 
 interface Bill {
-  id?: number;
+  id?: string;
   bill_number: number;
   bill_date: string;
   client_name: string;
@@ -52,75 +52,60 @@ interface Bill {
   updated_at?: string;
 }
 
+const HISTORY_STORAGE_KEY = "rl_history_expanded"
+const HISTORY_EVENT = "rl-history-expanded-change"
+
+function subscribeHistoryExpanded(callback: () => void) {
+  window.addEventListener("storage", callback)
+  window.addEventListener(HISTORY_EVENT, callback)
+  return () => {
+    window.removeEventListener("storage", callback)
+    window.removeEventListener(HISTORY_EVENT, callback)
+  }
+}
+
+function getHistoryExpandedSnapshot(): boolean {
+  try {
+    const saved = window.localStorage.getItem(HISTORY_STORAGE_KEY)
+    return saved === null ? true : saved === "true"
+  } catch {
+    return true
+  }
+}
+
+function getTodayIST(): string {
+  return new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" })
+}
+
+function formatBillDate(dateStr: string): string {
+  if (!dateStr) return ""
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateStr.trim())
+  if (match) {
+    const [, year, month, day] = match
+    return `${day}/${month}/${year}`
+  }
+  const parsed = new Date(dateStr)
+  return Number.isNaN(parsed.getTime()) ? dateStr : parsed.toLocaleDateString("en-IN")
+}
+
+function computeItemsTotal(billItems: BillItem[]): number {
+  const sum = billItems.reduce((acc, item) => {
+    return acc + (item.amount_rs || 0) + (item.amount_p ? item.amount_p / 100 : 0)
+  }, 0)
+  return Math.round(sum * 100) / 100
+}
+
+function getErrorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
 export default function BillApp() {
   // DB States
   const [bills, setBills] = useState<Bill[]>([])
   const [nextBillNumber, setNextBillNumber] = useState<number>(1660)
   const [loading, setLoading] = useState<boolean>(true)
   const [searchQuery, setSearchQuery] = useState<string>("")
-  const [selectedBillId, setSelectedBillId] = useState<number | null>(null)
-  const [hasGuestData, setHasGuestData] = useState<boolean>(false)
-  const [exitGuestPromptOpen, setExitGuestPromptOpen] = useState<boolean>(false)
-  const [importGuestPromptOpen, setImportGuestPromptOpen] = useState<boolean>(false)
-  const [importPromptStage, setImportPromptStage] = useState<"ask-import" | "ask-discard">("ask-import")
-  const [guestDeleting, setGuestDeleting] = useState<boolean>(false)
-
-  const handleImportGuestData = async () => {
-    try {
-      const res = await fetch("/api/backup", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "import-guest" }),
-      })
-      if (!res.ok) throw new Error(await res.text())
-      toast.success("Local guest data successfully imported into your Google account!")
-      setHasGuestData(false)
-      setImportGuestPromptOpen(false)
-      fetchBills()
-    } catch (err: any) {
-      toast.error("Failed to import guest data: " + err.message)
-    }
-  }
-
-  const handleDeleteGuestData = async () => {
-    try {
-      setGuestDeleting(true)
-      const res = await fetch("/api/backup", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "delete-guest" }),
-      })
-      if (!res.ok) throw new Error(await res.text())
-      toast.success("Guest workspace data deleted permanently.")
-      setExitGuestPromptOpen(false)
-      setImportGuestPromptOpen(false)
-      setHasGuestData(false)
-      logout()
-    } catch (err: any) {
-      toast.error("Failed to delete guest data: " + err.message)
-    } finally {
-      setGuestDeleting(false)
-    }
-  }
-
-  const handleDeleteGuestDataOnly = async () => {
-    try {
-      setGuestDeleting(true)
-      const res = await fetch("/api/backup", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "delete-guest" }),
-      })
-      if (!res.ok) throw new Error(await res.text())
-      toast.success("Local guest workspace deleted.")
-      setImportGuestPromptOpen(false)
-      setHasGuestData(false)
-    } catch (err: any) {
-      toast.error("Failed to delete guest data: " + err.message)
-    } finally {
-      setGuestDeleting(false)
-    }
-  }
+  const [selectedBillId, setSelectedBillId] = useState<string | null>(null)
 
   // Form States
   const [billNumber, setBillNumber] = useState<string>("")
@@ -149,7 +134,7 @@ export default function BillApp() {
   const [calcOpen, setCalcOpen] = useState<boolean>(false)
 
   // ── Auth integration ────────────────────────────────────
-  const { user, accessToken, login, logout, switchAccount, updateDisplayName } = useAuth()
+  const { user, accessToken, updateDisplayName } = useAuth()
 
   const userProfile = user
     ? {
@@ -176,49 +161,22 @@ export default function BillApp() {
         return null
       }
     },
-    onRestoreData: async (jsonText) => {
-      try {
-        const restoredBills = JSON.parse(jsonText)
-        if (Array.isArray(restoredBills)) {
-          const res = await fetch("/api/bills/seed", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ bills: restoredBills }),
-          })
-          if (res.ok) {
-            toast.success("Database restored successfully from Google Drive backup")
-            fetchBills()
-          } else {
-            console.warn("[Drive] Failed to write restored bills to database")
-          }
-        }
-      } catch (err) {
-        console.error("[Drive] Failed to restore backup", err)
-      }
-    },
   })
 
-  const [historyExpanded, setHistoryExpanded] = useState<boolean>(true)
+  const historyExpanded = useSyncExternalStore(
+    subscribeHistoryExpanded,
+    getHistoryExpandedSnapshot,
+    () => true
+  )
 
-  // Hydrate client-only localStorage state variables after mounting
-  useEffect(() => {
+  const toggleHistoryExpanded = () => {
     try {
-      const savedHistory = localStorage.getItem("rl_history_expanded")
-      if (savedHistory !== null) {
-        setHistoryExpanded(savedHistory === "true")
-      }
-    } catch (e) {
-      console.warn("localStorage hydration failed:", e)
-    }
-  }, [])
-
-  useEffect(() => {
-    try {
-      localStorage.setItem("rl_history_expanded", String(historyExpanded))
+      window.localStorage.setItem(HISTORY_STORAGE_KEY, String(!historyExpanded))
+      window.dispatchEvent(new Event(HISTORY_EVENT))
     } catch (e) {
       console.warn("localStorage setItem failed:", e)
     }
-  }, [historyExpanded])
+  }
 
   // Warn on page close if unsaved changes
   useEffect(() => {
@@ -232,58 +190,66 @@ export default function BillApp() {
     return () => window.removeEventListener("beforeunload", handleBeforeUnload)
   }, [isDirty])
 
+  // Apply fetched bills payload
+  const applyBillsData = useCallback(
+    (data: { bills?: Bill[]; nextBillNumber?: number }, syncNewBillNumber: boolean) => {
+      setBills(data.bills || [])
+      const resolvedNextBillNumber = data.nextBillNumber || 1660
+      setNextBillNumber(resolvedNextBillNumber)
+
+      if (syncNewBillNumber) {
+        setBillNumber(String(resolvedNextBillNumber))
+      }
+      setBillDate((prev) => prev || getTodayIST())
+    },
+    []
+  )
+
   // Fetch Bills from API
-  const fetchBills = async () => {
+  const fetchBills = useCallback(async ({ syncNewBillNumber = false }: { syncNewBillNumber?: boolean } = {}) => {
     try {
       setLoading(true)
       const res = await fetch("/api/bills")
       if (!res.ok) throw new Error("Failed to fetch bills")
       const data = await res.json()
-      setBills(data.bills || [])
-      setNextBillNumber(data.nextBillNumber || 1660)
-      setHasGuestData(data.hasGuestData || false)
-      
-      // If we are in "Create New" mode, update default bill number
-      if (selectedBillId === null) {
-        setBillNumber(String(data.nextBillNumber || 1660))
-      }
-    } catch (error: any) {
-      toast.error("Error loading bills: " + error.message)
+      applyBillsData(data, syncNewBillNumber)
+    } catch (error: unknown) {
+      toast.error("Error loading bills: " + getErrorMessage(error))
     } finally {
       setLoading(false)
     }
-  }
+  }, [applyBillsData])
 
   useEffect(() => {
-    fetchBills()
-    
-    // Set default date to today in YYYY-MM-DD in India time zone
-    const today = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" })
-    setBillDate(today)
-  }, [])
-
-  useEffect(() => {
-    if (hasGuestData && user && user.email !== "") {
-      setImportGuestPromptOpen(true)
-      setImportPromptStage("ask-import")
+    let active = true
+    ;(async () => {
+      try {
+        const res = await fetch("/api/bills")
+        if (!res.ok) throw new Error("Failed to fetch bills")
+        const data = await res.json()
+        if (active) {
+          applyBillsData(data, true)
+        }
+      } catch (error: unknown) {
+        if (active) {
+          toast.error("Error loading bills: " + getErrorMessage(error))
+        }
+      } finally {
+        if (active) {
+          setLoading(false)
+        }
+      }
+    })()
+    return () => {
+      active = false
     }
-  }, [hasGuestData, user])
+  }, [applyBillsData])
 
   // Sum the actual stored amount fields of all rows
-  const calculatedTotal = items.reduce((sum, item) => {
-    const itemTotal = (item.amount_rs || 0) + (item.amount_p ? item.amount_p / 100 : 0)
-    return sum + itemTotal
-  }, 0)
-
-  const roundedTotal = Math.round(calculatedTotal * 100) / 100
-  
-  // Sync auto-calculated roundedTotal with totalAmount state
-  useEffect(() => {
-    setTotalAmount(roundedTotal)
-  }, [roundedTotal])
-
-  const balanceAmount = totalAmount - advanceAmount
-  const amountInWords = numberToWordsIndian(totalAmount)
+  const roundedTotal = computeItemsTotal(items)
+  const effectiveTotal = Math.round((Number.isFinite(totalAmount) ? totalAmount : 0) * 100) / 100
+  const balanceAmount = Math.round((effectiveTotal - advanceAmount) * 100) / 100
+  const amountInWords = numberToWordsIndian(effectiveTotal)
 
   // Dynamic scaling for desktop/mobile preview fit
   useEffect(() => {
@@ -303,30 +269,31 @@ export default function BillApp() {
 
 
   // Handle row values change
-  const handleItemChange = (index: number, field: keyof BillItem | "amount", value: any) => {
-    const newItems = [...items]
+  const handleItemChange = (index: number, field: keyof BillItem | "amount", value: string) => {
+    const newItems = items.map((existing, i) => (i === index ? { ...existing } : existing))
     const item = newItems[index]
-    
+
     if (field === "weight_mt" || field === "rate_per_mt") {
-      const numVal = parseFloat(value) || 0
-      
+      const parsed = parseFloat(value)
+      const numVal = Number.isFinite(parsed) && parsed >= 0 ? parsed : 0
+
       const oldWeight = item.weight_mt || 0
       const oldRate = item.rate_per_mt || 0
       const oldCalculated = Math.round(oldWeight * oldRate * 100) / 100
       const currentAmt = (item.amount_rs || 0) + (item.amount_p ? item.amount_p / 100 : 0)
-      
+
       // Overridden if the previous calculation was valid (>0) and does not match current amount
       const isOverridden = oldCalculated > 0 && Math.abs(currentAmt - oldCalculated) > 0.05
-      
+
       let shouldRecalculate = true
       if (isOverridden) {
         shouldRecalculate = window.confirm(
           `Row #${index + 1} has a manual amount override of ₹${currentAmt.toLocaleString("en-IN")}.\n\nDo you want to recalculate the amount based on the new Weight/Rate?`
         )
       }
-      
-      item[field] = numVal as never
-      
+
+      item[field] = numVal
+
       if (shouldRecalculate) {
         const amt = item.weight_mt * item.rate_per_mt
         const roundedAmt = Math.round(amt * 100) / 100
@@ -334,15 +301,17 @@ export default function BillApp() {
         item.amount_p = Math.round((roundedAmt - item.amount_rs) * 100)
       }
     } else if (field === "amount") {
-      const numVal = parseFloat(value) || 0
+      const parsed = parseFloat(value)
+      const numVal = Number.isFinite(parsed) && parsed >= 0 ? parsed : 0
       const roundedAmt = Math.round(numVal * 100) / 100
       item.amount_rs = Math.floor(roundedAmt)
       item.amount_p = Math.round((roundedAmt - item.amount_rs) * 100)
-    } else {
-      item[field] = value as never
+    } else if (field === "no" || field === "particulars" || field === "loading_date") {
+      item[field] = value
     }
-    
+
     setItems(newItems)
+    setTotalAmount(computeItemsTotal(newItems))
     setIsDirty(true)
   }
 
@@ -360,6 +329,7 @@ export default function BillApp() {
         amount_p: 0
       }
     ])
+    setIsDirty(true)
   }
 
   // Remove Item row
@@ -373,6 +343,8 @@ export default function BillApp() {
       no: String(idx + 1)
     }))
     setItems(newItems)
+    setTotalAmount(computeItemsTotal(newItems))
+    setIsDirty(true)
   }
 
   // Reset form to clear/new state
@@ -387,20 +359,20 @@ export default function BillApp() {
     setAdvanceAmount(0)
     setTotalAmount(0)
     setIsDirty(false)
-    const today = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" })
-    setBillDate(today)
-    
+    setBillDate(getTodayIST())
+
     try {
       const res = await fetch("/api/bills")
       if (res.ok) {
         const data = await res.json()
         setBills(data.bills || [])
-        setNextBillNumber(data.nextBillNumber || 1660)
-        setBillNumber(String(data.nextBillNumber || 1660))
+        const resolvedNext = data.nextBillNumber || 1660
+        setNextBillNumber(resolvedNext)
+        setBillNumber(String(resolvedNext))
       } else {
         setBillNumber(String(nextBillNumber))
       }
-    } catch (e) {
+    } catch {
       setBillNumber(String(nextBillNumber))
     }
 
@@ -417,16 +389,16 @@ export default function BillApp() {
     setServiceTaxPayer(bill.service_tax_payer)
     setAdvanceAmount(bill.advance_amount)
     setTotalAmount(bill.total_amount)
-    
+
     try {
       const parsedItems = JSON.parse(bill.items_json)
-      setItems(parsedItems)
-    } catch (e) {
+      setItems(Array.isArray(parsedItems) && parsedItems.length > 0 ? parsedItems : [{ no: "1", particulars: "", loading_date: "", weight_mt: 0, rate_per_mt: 0, amount_rs: 0, amount_p: 0 }])
+    } catch {
       setItems([{ no: "1", particulars: bill.items_json, loading_date: "", weight_mt: 0, rate_per_mt: 0, amount_rs: 0, amount_p: 0 }])
     }
     setIsDirty(false)
     toast.success(`Bill #${bill.bill_number} loaded successfully`)
-    
+
     // Smooth scroll to top of form
     window.scrollTo({ top: 0, behavior: "smooth" })
   }
@@ -441,12 +413,13 @@ export default function BillApp() {
       const res = await fetch("/api/bills/seed", { method: "POST" })
       if (res.ok) {
         toast.success("Database successfully reset and seeded with 25 bills!")
-        await fetchBills()
+        setSelectedBillId(null)
+        await fetchBills({ syncNewBillNumber: true })
       } else {
         toast.error("Failed to seed database")
       }
-    } catch (e: any) {
-      toast.error("Error seeding database: " + e.message)
+    } catch (e: unknown) {
+      toast.error("Error seeding database: " + getErrorMessage(e))
     } finally {
       setLoading(false)
     }
@@ -463,29 +436,40 @@ export default function BillApp() {
   // Save or Update Bill
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault()
-    
-    if (!billNumber || !billDate || !clientName || !vehicleNo) {
+
+    const parsedBillNo = Number(billNumber)
+    if (!Number.isInteger(parsedBillNo) || parsedBillNo <= 0) {
+      toast.error("Bill Number must be a positive whole number")
+      return
+    }
+
+    if (!billDate || !clientName.trim() || !vehicleNo.trim()) {
       toast.error("Please fill in all required fields (Bill No, Date, Client Name, Vehicle No)")
+      return
+    }
+
+    if (effectiveTotal < 0 || advanceAmount < 0) {
+      toast.error("Total and Advance amounts cannot be negative")
       return
     }
 
     // Check for duplicate bill number if creating a new bill
     if (!selectedBillId) {
-      const isDuplicate = bills.some(b => String(b.bill_number) === String(billNumber))
+      const isDuplicate = bills.some(b => String(b.bill_number) === String(parsedBillNo))
       if (isDuplicate) {
-        toast.error(`Bill number ${billNumber} already exists. Please use a different number.`)
+        toast.error(`Bill number ${parsedBillNo} already exists. Please use a different number.`)
         return
       }
     }
 
     setSaving(true)
     const billPayload = {
-      bill_number: Number(billNumber),
+      bill_number: parsedBillNo,
       bill_date: billDate,
       client_name: clientName,
       vehicle_no: vehicleNo,
       service_tax_payer: serviceTaxPayer,
-      total_amount: totalAmount,
+      total_amount: effectiveTotal,
       advance_amount: advanceAmount,
       balance_amount: balanceAmount,
       amount_in_words: amountInWords,
@@ -493,7 +477,7 @@ export default function BillApp() {
     }
 
     try {
-      let res;
+      let res: Response
       if (selectedBillId) {
         res = await fetch(`/api/bills/${selectedBillId}`, {
           method: "PUT",
@@ -509,26 +493,26 @@ export default function BillApp() {
       }
 
       const data = await res.json()
-      if (!res.ok) throw new Error(data.error || "Failed to save bill")
+      if (!res.ok) throw new Error(data.details || data.error || "Failed to save bill")
 
       toast.success(selectedBillId ? "Bill updated successfully" : "Bill saved successfully")
-      await fetchBills()
+      await fetchBills({ syncNewBillNumber: false })
       triggerBackup()
-      
-      // If newly saved, load it so ID is set
+
+      // If newly saved, load it so ID is set while keeping its billNumber intact
       if (!selectedBillId && data.id) {
         setSelectedBillId(data.id)
       }
       setIsDirty(false)
-    } catch (error: any) {
-      toast.error(error.message)
+    } catch (error: unknown) {
+      toast.error(getErrorMessage(error))
     } finally {
       setSaving(false)
     }
   }
 
   // Delete Bill
-  const handleDelete = async (id: number) => {
+  const handleDelete = async (id: string) => {
     if (!window.confirm("Are you sure you want to delete this bill permanently?")) return
 
     try {
@@ -538,131 +522,90 @@ export default function BillApp() {
 
       toast.success("Bill deleted successfully")
       if (selectedBillId === id) {
-        resetForm()
+        await resetForm()
+      } else {
+        await fetchBills({ syncNewBillNumber: false })
       }
-      await fetchBills()
       triggerBackup()
-    } catch (error: any) {
-      toast.error("Error deleting bill: " + error.message)
+    } catch (error: unknown) {
+      toast.error("Error deleting bill: " + getErrorMessage(error))
     }
   }
 
-  // PNG Export
-  const downloadPNG = async () => {
-    console.log("[App] downloadPNG started");
+  // Shared PNG/JPG Export helper
+  const exportBillImage = async (format: "png" | "jpg") => {
+    const label = format.toUpperCase()
+    const toastId = `${format}-export`
     try {
       const htmlToImage = await import("html-to-image")
-      console.log("[App] html-to-image loaded successfully");
       const element = document.getElementById("bill-preview-printable")
       if (!element) {
-        console.error("[App] bill-preview-printable element not found!");
+        toast.error("Bill preview element not found")
         return
       }
 
-      toast.loading("Generating PNG image...", { id: "png-export" })
+      toast.loading(`Generating ${label} image...`, { id: toastId })
 
-      console.log("[App] rendering image using html-to-image...");
-      const dataUrl = await htmlToImage.toPng(element, {
+      const exportOptions = {
         backgroundColor: "#ffffff",
         pixelRatio: 4,
+        width: 794,
+        height: 1123,
+        ...(format === "jpg" ? { quality: 0.95 } : {}),
         style: {
           transform: "none",
           transformOrigin: "top left",
           width: "794px",
           height: "1123px",
-        }
-      })
-
-      console.log("[App] image rendering finished");
-      const link = document.createElement("a")
-      link.download = `RL_Logistics_Bill_${billNumber || "Draft"}.png`
-      link.href = dataUrl
-      document.body.appendChild(link)
-      console.log("[App] clicking download link...");
-      link.click()
-      document.body.removeChild(link)
-      console.log("[App] download link clicked and removed");
-
-      toast.success("PNG image downloaded successfully", { id: "png-export" })
-      
-      // Upload exported PNG to Google Drive in the background
-      fetch(dataUrl)
-        .then((res) => res.blob())
-        .then((blob) => {
-          uploadExport(blob, `RL_Logistics_Bill_${billNumber || "Draft"}.png`)
-        })
-        .catch((err) => console.warn("[Drive] Failed to upload PNG export", err))
-    } catch (error: any) {
-      toast.error("Failed to export PNG: " + error.message, { id: "png-export" })
-    }
-  }
-
-  // JPG Export
-  const downloadJPG = async () => {
-    console.log("[App] downloadJPG started");
-    try {
-      const htmlToImage = await import("html-to-image")
-      console.log("[App] html-to-image loaded successfully for JPG");
-      const element = document.getElementById("bill-preview-printable")
-      if (!element) {
-        console.error("[App] bill-preview-printable element not found for JPG!");
-        return
+        },
       }
 
-      toast.loading("Generating JPG image...", { id: "jpg-export" })
+      const dataUrl =
+        format === "png"
+          ? await htmlToImage.toPng(element, exportOptions)
+          : await htmlToImage.toJpeg(element, exportOptions)
 
-      console.log("[App] rendering JPG image using html-to-image...");
-      const dataUrl = await htmlToImage.toJpeg(element, {
-        backgroundColor: "#ffffff",
-        pixelRatio: 4,
-        quality: 0.95,
-        style: {
-          transform: "none",
-          transformOrigin: "top left",
-          width: "794px",
-          height: "1123px",
-        }
-      })
-
-      console.log("[App] JPG rendering finished");
+      const fileName = `RL_Logistics_Bill_${billNumber || "Draft"}.${format}`
       const link = document.createElement("a")
-      link.download = `RL_Logistics_Bill_${billNumber || "Draft"}.jpg`
+      link.download = fileName
       link.href = dataUrl
       document.body.appendChild(link)
-      console.log("[App] clicking JPG download link...");
       link.click()
       document.body.removeChild(link)
-      console.log("[App] JPG download link clicked and removed");
 
-      toast.success("JPG image downloaded successfully", { id: "jpg-export" })
+      toast.success(`${label} image downloaded successfully`, { id: toastId })
 
-      // Upload exported JPG to Google Drive in the background
       fetch(dataUrl)
         .then((res) => res.blob())
         .then((blob) => {
-          uploadExport(blob, `RL_Logistics_Bill_${billNumber || "Draft"}.jpg`)
+          uploadExport(blob, fileName, Number(billNumber) || 0, label as "PNG" | "JPG")
         })
-        .catch((err) => console.warn("[Drive] Failed to upload JPG export", err))
-    } catch (error: any) {
-      toast.error("Failed to export JPG: " + error.message, { id: "jpg-export" })
+        .catch((err) => console.warn(`[Export] Failed to save ${label} export`, err))
+    } catch (error: unknown) {
+      toast.error(`Failed to export ${label}: ` + getErrorMessage(error), { id: toastId })
     }
   }
+
+  const downloadPNG = () => exportBillImage("png")
+  const downloadJPG = () => exportBillImage("jpg")
 
   // PDF Export (A4 dimension) - Hybrid High-Definition vector/raster output
   const downloadPDF = async () => {
     try {
       const htmlToImage = await import("html-to-image")
       const { jsPDF } = await import("jspdf")
-      
+
       const element = document.getElementById("bill-preview-printable")
       if (!element) return
 
       toast.loading("Generating A4 PDF...", { id: "pdf-export" })
 
-      console.log("[App] rendering image for PDF using html-to-image...");
-      const imgData = await htmlToImage.toPng(element, {
+      const imgData = await htmlToImage.toJpeg(element, {
         backgroundColor: "#ffffff",
         pixelRatio: 4,
+        quality: 0.95,
+        width: 794,
+        height: 1123,
         style: {
           transform: "none",
           transformOrigin: "top left",
@@ -674,8 +617,8 @@ export default function BillApp() {
       // Get dimensions by creating an image element to get correct width/height ratio
       const img = new Image()
       const loadPromise = new Promise((resolve, reject) => {
-        img.onload = () => resolve(null);
-        img.onerror = (err) => reject(err);
+        img.onload = () => resolve(null)
+        img.onerror = (err) => reject(err)
       })
       img.src = imgData
       await loadPromise
@@ -692,7 +635,7 @@ export default function BillApp() {
 
       pdf.setFont("helvetica", "normal")
       pdf.setFontSize(10)
-      
+
       // Client name lines
       const clientLines = clientName.split("\n")
       clientLines.forEach((line, idx) => {
@@ -701,7 +644,7 @@ export default function BillApp() {
 
       // Bill Metadata
       pdf.text(`Bill No: ${billNumber}`, 195, 42, { align: "right" })
-      pdf.text(`Date: ${billDate ? new Date(billDate).toLocaleDateString("en-IN") : ""}`, 195, 48, { align: "right" })
+      pdf.text(`Date: ${formatBillDate(billDate)}`, 195, 48, { align: "right" })
       pdf.text(`Vehicle No: ${vehicleNo}`, 195, 54, { align: "right" })
 
       // Items table
@@ -722,27 +665,27 @@ export default function BillApp() {
       })
 
       // Totals
-      pdf.text(`Total Amount: ${roundedTotal}`, 195, 160, { align: "right" })
+      pdf.text(`Total Amount: ${effectiveTotal}`, 195, 160, { align: "right" })
       pdf.text(`Advance: ${advanceAmount}`, 195, 168, { align: "right" })
       pdf.text(`Balance: ${balanceAmount}`, 195, 176, { align: "right" })
       pdf.text(amountInWords, 20, 170)
 
       // Add the visual high-resolution layer on top
-      pdf.addImage(imgData, "PNG", 0, 0, imgWidth, imgHeight)
-      pdf.save(`RL_Logistics_Bill_${billNumber || "Draft"}.pdf`)
+      pdf.addImage(imgData, "JPEG", 0, 0, imgWidth, imgHeight)
+      const pdfFileName = `RL_Logistics_Bill_${billNumber || "Draft"}.pdf`
+      pdf.save(pdfFileName)
 
       toast.success("A4 PDF downloaded successfully", { id: "pdf-export" })
 
-      // Upload exported PDF to Google Drive in the background
       try {
         const pdfBlob = pdf.output("blob")
-        uploadExport(pdfBlob, `RL_Logistics_Bill_${billNumber || "Draft"}.pdf`)
+        uploadExport(pdfBlob, pdfFileName, Number(billNumber) || 0, "PDF")
       } catch (err) {
-        console.warn("[Drive] Failed to upload PDF export", err)
+        console.warn("[Export] Failed to save PDF export", err)
       }
-    } catch (error: any) {
+    } catch (error: unknown) {
       console.error("[App] PDF generation caught error:", error)
-      toast.error("Failed to export PDF: " + error.message, { id: "pdf-export" })
+      toast.error("Failed to export PDF: " + getErrorMessage(error), { id: "pdf-export" })
     }
   }
 
@@ -855,7 +798,7 @@ export default function BillApp() {
             <div className="flex items-center">
               <span>Date:</span>
               <span className="ml-2 flex-1 border-b border-[#1b3d6c] pb-0.5 px-1 bill-number-font">
-                {billDate ? new Date(billDate).toLocaleDateString("en-IN") : ""}
+                {formatBillDate(billDate)}
               </span>
             </div>
             <div className="flex items-center">
@@ -879,7 +822,10 @@ export default function BillApp() {
           </div>
 
           {/* Table Rows Container */}
-          <div className="flex-1 grid grid-rows-6 relative">
+          <div
+            className="flex-1 grid relative"
+            style={{ gridTemplateRows: `repeat(${paddedItemsForPreview.length}, minmax(0, 1fr))` }}
+          >
             {paddedItemsForPreview.map((item, index) => {
               const itemTotal = (item.amount_rs || 0) + (item.amount_p ? item.amount_p / 100 : 0)
               return (
@@ -897,7 +843,7 @@ export default function BillApp() {
                   </div>
                   {/* Loading Date — no horizontal line, only border-r */}
                   <div className="py-0.5 truncate flex items-center justify-center border-r border-[#1b3d6c] bill-number-font">
-                    {item.loading_date ? new Date(item.loading_date).toLocaleDateString("en-IN") : ""}
+                    {formatBillDate(item.loading_date)}
                   </div>
                   {/* Weight M.T — no horizontal line, only border-r */}
                   <div className="py-0.5 flex items-center justify-center border-r border-[#1b3d6c] bill-number-font">
@@ -946,8 +892,8 @@ export default function BillApp() {
               {/* Total Row */}
               <div className="grid grid-cols-[80px_1fr_35px] divide-x divide-[#1b3d6c] flex-1 items-center">
                 <div className="px-2 uppercase font-extrabold">TOTAL</div>
-                <div className="px-2 text-right bill-number-font">{formatAmountRS(roundedTotal)}</div>
-                <div className="text-center bill-number-font">{formatAmountP(roundedTotal)}</div>
+                <div className="px-2 text-right bill-number-font">{formatAmountRS(effectiveTotal)}</div>
+                <div className="text-center bill-number-font">{formatAmountP(effectiveTotal)}</div>
               </div>
               {/* Advance Row */}
               <div className="grid grid-cols-[80px_1fr_35px] divide-x divide-[#1b3d6c] flex-1 items-center">
@@ -979,12 +925,12 @@ export default function BillApp() {
           <div className="text-[8.5px] font-bold leading-normal text-[#1b3d6c]/90">
             <div className="text-[9px] font-extrabold underline uppercase mb-0.5">Terms & Conditions:</div>
             <ul className="list-none space-y-0.5">
-              <li>1) No claims are entertained yniess bbrought to our notice in writting within 3 days of receipt of goods.</li>
-              <li>2) No receipt will be considered valid uniess company's receipt form.</li>
+              <li>1) No claims are entertained unless brought to our notice in writing within 3 days of receipt of goods.</li>
+              <li>2) No receipt will be considered valid unless on company&apos;s receipt form.</li>
               <li>3) We are not responsible for breakage or damage in transit.</li>
-              <li>4) All payments are made by A/C. payee's Cheque or draft only.</li>
+              <li>4) All payments are made by A/C. payee&apos;s Cheque or draft only.</li>
               <li>5) All figures are rounded to the nearest rupee.</li>
-              <li>6) Interest @ 24% will be cherged on overdue payment.</li>
+              <li>6) Interest @ 24% will be charged on overdue payment.</li>
             </ul>
           </div>
 
@@ -1007,9 +953,9 @@ export default function BillApp() {
 
   return (
     <ProtectedRoute>
-      <div className="min-h-screen bg-zinc-950 text-zinc-100 flex flex-col font-sans select-none">
+      <div className="print-shell min-h-screen bg-zinc-950 text-zinc-100 flex flex-col font-sans select-none">
         {/* Top Application Header */}
-      <header className="border-b border-zinc-900 bg-zinc-950 py-2.5 px-4 lg:py-3.5 lg:px-6 sticky top-0 z-30 shadow-md">
+      <header className="no-print border-b border-zinc-900 bg-zinc-950 py-2.5 px-4 lg:py-3.5 lg:px-6 sticky top-0 z-30 shadow-md">
         <div className="flex justify-between items-center max-w-7xl mx-auto">
           {/* Brand */}
           <div className="flex items-center gap-3">
@@ -1030,6 +976,7 @@ export default function BillApp() {
           <div className="flex items-center gap-2">
             {/* New Bill shortcut */}
             <button
+              type="button"
               onClick={resetForm}
               className="flex items-center gap-1 px-2.5 py-1 text-xs bg-zinc-900 hover:bg-zinc-800 text-zinc-300 font-semibold rounded border border-zinc-800 transition-colors select-none cursor-pointer"
               title="Create a new bill"
@@ -1040,6 +987,7 @@ export default function BillApp() {
 
             {/* Calculator toggle */}
             <button
+              type="button"
               id="header-calculator-btn"
               onClick={() => setCalcOpen((v) => !v)}
               className={`flex items-center gap-1 px-2.5 py-1 text-xs font-semibold rounded border transition-colors select-none cursor-pointer ${
@@ -1056,11 +1004,7 @@ export default function BillApp() {
             {/* Profile avatar menu */}
             <ProfileMenu
               profile={userProfile}
-              onLogout={logout}
-              onSwitchAccount={switchAccount}
               onChangeDisplayName={updateDisplayName}
-              onSignInWithGoogle={() => login("google")}
-              onExitGuest={() => setExitGuestPromptOpen(true)}
             />
           </div>
         </div>
@@ -1069,108 +1013,8 @@ export default function BillApp() {
       {/* Floating Calculator Window */}
       <CalculatorWindow isOpen={calcOpen} onClose={() => setCalcOpen(false)} />
 
-      {/* Exit Guest Session Dialog */}
-      {exitGuestPromptOpen && (
-        <div className="fixed inset-0 bg-black/80 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-          <div className="bg-zinc-900 border border-zinc-800 rounded-2xl w-full max-w-md p-6 shadow-2xl animate-in fade-in zoom-in-95 duration-200">
-            <h3 className="text-base font-extrabold tracking-wide uppercase text-zinc-100 mb-2 select-none">
-              Exit Guest Session?
-            </h3>
-            <p className="text-xs text-zinc-400 leading-relaxed mb-6 select-none">
-              Would you like to keep or delete your local guest bills and customers before returning to the welcome screen?
-            </p>
-            <div className="flex flex-col gap-2 sm:flex-row sm:justify-end">
-              <button
-                onClick={() => setExitGuestPromptOpen(false)}
-                className="order-3 sm:order-1 px-4 py-2 text-xs font-semibold bg-zinc-800 hover:bg-zinc-750 text-zinc-300 rounded-xl transition-all cursor-pointer select-none"
-              >
-                Cancel
-              </button>
-              <button
-                onClick={handleDeleteGuestData}
-                disabled={guestDeleting}
-                className="order-2 px-4 py-2 text-xs font-bold bg-red-600/10 hover:bg-red-600/20 text-red-400 border border-red-500/25 rounded-xl transition-all cursor-pointer disabled:opacity-50 select-none"
-              >
-                {guestDeleting ? "Deleting..." : "Delete Data & Exit"}
-              </button>
-              <button
-                onClick={logout}
-                className="order-1 sm:order-2 px-4 py-2 text-xs font-extrabold bg-zinc-100 hover:bg-white text-zinc-950 rounded-xl transition-all cursor-pointer select-none"
-              >
-                Keep Data & Exit
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Import Guest Data Dialog */}
-      {importGuestPromptOpen && (
-        <div className="fixed inset-0 bg-black/80 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-          <div className="bg-zinc-900 border border-zinc-800 rounded-2xl w-full max-w-md p-6 shadow-2xl animate-in fade-in zoom-in-95 duration-200">
-            {importPromptStage === "ask-import" ? (
-              <>
-                <h3 className="text-base font-extrabold tracking-wide uppercase text-zinc-100 mb-2 select-none">
-                  Import Guest Data?
-                </h3>
-                <p className="text-xs text-zinc-400 leading-relaxed mb-6 select-none">
-                  We found local bills and customers from your guest session. Would you like to import them into your Google account so they are saved to the cloud?
-                </p>
-                <div className="flex flex-col gap-2 sm:flex-row sm:justify-end">
-                  <button
-                    onClick={() => setImportPromptStage("ask-discard")}
-                    className="order-2 sm:order-1 px-4 py-2 text-xs font-semibold bg-zinc-805 hover:bg-zinc-800 text-zinc-300 rounded-xl transition-all cursor-pointer select-none"
-                  >
-                    No, Keep Separate
-                  </button>
-                  <button
-                    onClick={handleImportGuestData}
-                    className="order-1 px-4 py-2 text-xs font-extrabold bg-red-600 hover:bg-red-550 text-white rounded-xl transition-all cursor-pointer select-none"
-                  >
-                    Yes, Import Data
-                  </button>
-                </div>
-              </>
-            ) : (
-              <>
-                <h3 className="text-base font-extrabold tracking-wide uppercase text-zinc-100 mb-2 select-none">
-                  Keep or Discard Guest Data?
-                </h3>
-                <p className="text-xs text-zinc-400 leading-relaxed mb-6 select-none">
-                  Would you like to keep the guest workspace data locally on this computer, or delete it permanently?
-                </p>
-                <div className="flex flex-col gap-2 sm:flex-row sm:justify-end">
-                  <button
-                    onClick={() => setImportPromptStage("ask-import")}
-                    className="order-3 sm:order-1 px-4 py-2 text-xs font-semibold bg-zinc-805 hover:bg-zinc-800 text-zinc-300 rounded-xl transition-all cursor-pointer select-none"
-                  >
-                    Go Back
-                  </button>
-                  <button
-                    onClick={handleDeleteGuestDataOnly}
-                    disabled={guestDeleting}
-                    className="order-2 px-4 py-2 text-xs font-bold bg-red-600/10 hover:bg-red-600/20 text-red-400 border border-red-500/25 rounded-xl transition-all cursor-pointer disabled:opacity-50 select-none"
-                  >
-                    {guestDeleting ? "Deleting..." : "Delete Guest Data"}
-                  </button>
-                  <button
-                    onClick={() => {
-                      setImportGuestPromptOpen(false)
-                      setHasGuestData(false)
-                    }}
-                    className="order-1 sm:order-2 px-4 py-2 text-xs font-extrabold bg-zinc-100 hover:bg-white text-zinc-950 rounded-xl transition-all cursor-pointer select-none"
-                  >
-                    Keep Locally
-                  </button>
-                </div>
-              </>
-            )}
-          </div>
-        </div>
-      )}
-
       {/* Main Content Area */}
-      <main className="flex-1 flex flex-col w-full max-w-[1700px] mx-auto p-3 lg:p-6 gap-4 lg:gap-6 min-h-0 bg-zinc-950">
+      <main className="no-print flex-1 flex flex-col w-full max-w-[1700px] mx-auto p-3 lg:p-6 gap-4 lg:gap-6 min-h-0 bg-zinc-950">
         
         {/* Creator Form and Live Preview Side-by-Side */}
         <div className="grid grid-cols-1 lg:grid-cols-[1.25fr_1fr] gap-4 lg:gap-6 items-start">
@@ -1199,10 +1043,14 @@ export default function BillApp() {
                   <label className="text-[10px] font-bold text-zinc-400 uppercase select-none">Bill Number *</label>
                   <input
                     type="number"
+                    min={1}
                     required
                     id="input-bill-number"
                     value={billNumber}
-                    onChange={(e) => setBillNumber(e.target.value)}
+                    onChange={(e) => {
+                      setBillNumber(e.target.value)
+                      setIsDirty(true)
+                    }}
                     className="w-full bg-zinc-900 border border-zinc-800 rounded px-3 py-1.5 text-xs text-zinc-100 focus:outline-none focus:border-red-600 transition-colors font-mono select-none"
                   />
                 </div>
@@ -1213,7 +1061,10 @@ export default function BillApp() {
                     required
                     id="input-bill-date"
                     value={billDate}
-                    onChange={(e) => setBillDate(e.target.value)}
+                    onChange={(e) => {
+                      setBillDate(e.target.value)
+                      setIsDirty(true)
+                    }}
                     className="w-full bg-zinc-900 border border-zinc-800 rounded px-3 py-1.5 text-xs text-zinc-100 focus:outline-none focus:border-red-600 transition-colors font-mono select-none"
                   />
                 </div>
@@ -1257,7 +1108,10 @@ export default function BillApp() {
                     <select
                       value={serviceTaxPayer}
                       id="select-tax-payer"
-                      onChange={(e) => setServiceTaxPayer(e.target.value as any)}
+                      onChange={(e) => {
+                        setServiceTaxPayer(e.target.value as "consignor" | "consignee" | "")
+                        setIsDirty(true)
+                      }}
                       className="w-full bg-zinc-900 border border-zinc-800 rounded px-3 py-1.5 text-xs text-zinc-100 focus:outline-none focus:border-red-600 transition-colors select-none"
                     >
                       <option value="">None Specified</option>
@@ -1331,6 +1185,7 @@ export default function BillApp() {
                           <span className="text-[9px] font-bold text-zinc-500 uppercase">Weight M.T</span>
                           <input
                             type="number"
+                            min={0}
                             step="0.001"
                             placeholder="0.000"
                             value={item.weight_mt || ""}
@@ -1345,6 +1200,7 @@ export default function BillApp() {
                           <span className="text-[9px] font-bold text-zinc-500 uppercase">Rate M.T</span>
                           <input
                             type="number"
+                            min={0}
                             step="0.01"
                             placeholder="0.00"
                             value={item.rate_per_mt || ""}
@@ -1359,6 +1215,7 @@ export default function BillApp() {
                           <span className="text-[9px] font-bold text-zinc-500 uppercase">Amount (₹)</span>
                           <input
                             type="number"
+                            min={0}
                             step="0.01"
                             placeholder="0.00"
                             value={((item.amount_rs || 0) + (item.amount_p ? item.amount_p / 100 : 0)) || ""}
@@ -1379,10 +1236,12 @@ export default function BillApp() {
                     <label className="text-[10px] font-bold text-zinc-400 uppercase select-none">Total Amount *</label>
                     <input
                       type="number"
+                      min={0}
+                      step="0.01"
                       id="input-total-amount"
                       value={totalAmount || ""}
                       onChange={(e) => {
-                        setTotalAmount(Number(e.target.value) || 0)
+                        setTotalAmount(Math.max(0, Number(e.target.value) || 0))
                         setIsDirty(true)
                       }}
                       className="w-full bg-zinc-900 border border-zinc-800 rounded px-3 py-1.5 text-xs text-zinc-100 focus:outline-none focus:border-red-600 transition-colors font-mono select-none"
@@ -1392,9 +1251,14 @@ export default function BillApp() {
                     <label className="text-[10px] font-bold text-zinc-400 uppercase select-none">Advance Amount</label>
                     <input
                       type="number"
+                      min={0}
+                      step="0.01"
                       id="input-advance-amount"
                       value={advanceAmount || ""}
-                      onChange={(e) => setAdvanceAmount(Number(e.target.value) || 0)}
+                      onChange={(e) => {
+                        setAdvanceAmount(Math.max(0, Number(e.target.value) || 0))
+                        setIsDirty(true)
+                      }}
                       className="w-full bg-zinc-900 border border-zinc-800 rounded px-3 py-1.5 text-xs text-zinc-100 focus:outline-none focus:border-red-600 transition-colors font-mono select-none"
                     />
                   </div>
@@ -1474,6 +1338,7 @@ export default function BillApp() {
               
               <div className="grid grid-cols-3 gap-2">
                 <button
+                  type="button"
                   onClick={downloadPNG}
                   className="flex items-center justify-center gap-1.5 bg-zinc-800 hover:bg-zinc-700 text-zinc-200 border border-zinc-700 py-2 px-3 rounded text-[11px] font-bold transition-colors cursor-pointer select-none"
                 >
@@ -1481,6 +1346,7 @@ export default function BillApp() {
                   PNG
                 </button>
                 <button
+                  type="button"
                   onClick={downloadJPG}
                   className="flex items-center justify-center gap-1.5 bg-zinc-800 hover:bg-zinc-700 text-zinc-200 border border-zinc-700 py-2 px-3 rounded text-[11px] font-bold transition-colors cursor-pointer select-none"
                 >
@@ -1488,6 +1354,7 @@ export default function BillApp() {
                   JPG
                 </button>
                 <button
+                  type="button"
                   onClick={downloadPDF}
                   className="flex items-center justify-center gap-1.5 bg-zinc-800 hover:bg-zinc-700 text-zinc-200 border border-zinc-700 py-2 px-3 rounded text-[11px] font-bold transition-colors cursor-pointer select-none"
                 >
@@ -1500,7 +1367,7 @@ export default function BillApp() {
                 <button
                   type="button"
                   onClick={handleDuplicate}
-                  className="flex items-center justify-center gap-1.5 bg-zinc-850 hover:bg-zinc-800 text-zinc-300 border border-zinc-800 py-2 px-3 rounded text-[11px] font-bold transition-colors cursor-pointer select-none"
+                  className="flex items-center justify-center gap-1.5 bg-zinc-900 hover:bg-zinc-800 text-zinc-300 border border-zinc-800 py-2 px-3 rounded text-[11px] font-bold transition-colors cursor-pointer select-none"
                   title="Clone current values to a new bill"
                 >
                   <Copy className="h-3.5 w-3.5 text-zinc-400" />
@@ -1522,7 +1389,7 @@ export default function BillApp() {
                 )}
               </div>
 
-              <div className="border-t border-zinc-850 my-1"></div>
+              <div className="border-t border-zinc-800 my-1"></div>
 
               {/* Copies Selection & Print Trigger */}
               <div className="flex items-center gap-2">
@@ -1539,6 +1406,7 @@ export default function BillApp() {
                   </select>
                 </div>
                 <button
+                  type="button"
                   onClick={triggerPrint}
                   className="flex-1 flex items-center justify-center gap-1.5 bg-red-600 hover:bg-red-500 text-white py-2 px-3 rounded text-xs font-black transition-colors cursor-pointer select-none"
                 >
@@ -1555,7 +1423,7 @@ export default function BillApp() {
         <div className="border-t border-zinc-900 pt-6 mt-4">
           <button
             type="button"
-            onClick={() => setHistoryExpanded(!historyExpanded)}
+            onClick={toggleHistoryExpanded}
             className="w-full flex items-center justify-between bg-zinc-900/30 hover:bg-zinc-900/60 border border-zinc-900 px-4 py-3 rounded-lg text-zinc-300 font-bold transition-all select-none cursor-pointer"
           >
             <span suppressHydrationWarning className="text-xs uppercase tracking-wider">
@@ -1605,7 +1473,7 @@ export default function BillApp() {
                 <div className="text-center py-12 px-4 border border-dashed border-zinc-900 rounded-lg bg-zinc-950/20 max-w-md mx-auto select-none">
                   <div className="text-zinc-500 font-bold text-xs font-mono uppercase mb-2">No bills found in ledger</div>
                   <p className="text-[11px] text-zinc-600 font-mono mb-4 leading-relaxed">
-                    No bills found. Click 'Load Demo Data' to generate sample bills.
+                    No bills found. Click &apos;Load Demo Data&apos; to generate sample bills.
                   </p>
                   <button
                     type="button"
@@ -1646,6 +1514,7 @@ export default function BillApp() {
                           ₹{b.total_amount.toLocaleString("en-IN")}
                         </span>
                         <button
+                          type="button"
                           onClick={(e) => {
                             e.stopPropagation()
                             if (b.id) handleDelete(b.id)

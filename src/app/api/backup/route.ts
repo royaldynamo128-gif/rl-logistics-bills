@@ -8,12 +8,79 @@ import {
   downloadJsonFile,
 } from "@/lib/drive"
 
+function isRealGoogleToken(token?: string | null): token is string {
+  return Boolean(
+    token &&
+      token !== "mock_access_token" &&
+      token !== "local_access_token"
+  )
+}
+
+function getErrorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+interface BackupCustomerRecord {
+  id: string
+  name: string
+  address: string
+  createdAt: string | Date
+  updatedAt: string | Date
+}
+
+interface BackupBillRecord {
+  id: string
+  billNumber: number
+  billDate: string
+  client_name?: string
+  clientName?: string
+  vehicleNo: string
+  serviceTaxPayer: string
+  totalAmount: number
+  advanceAmount: number
+  balanceAmount: number
+  amountInWords: string
+  itemsJson: string
+  isDeleted?: boolean
+  userId?: string | null
+  customerId?: string | null
+  createdAt: string | Date
+  updatedAt: string | Date
+}
+
+interface BackupSettingRecord {
+  id: string
+  key: string
+  value: string
+  createdAt: string | Date
+  updatedAt: string | Date
+}
+
+interface BackupExportRecord {
+  id: string
+  billNumber: number
+  format: string
+  fileName: string
+  fileUrl?: string | null
+  driveFileId?: string | null
+  createdAt: string | Date
+}
+
+interface BackupPayload {
+  version: number
+  timestamp?: string
+  bills?: BackupBillRecord[]
+  customers?: BackupCustomerRecord[]
+  settings?: BackupSettingRecord[]
+  exportHistory?: BackupExportRecord[]
+}
+
 /**
  * GET: Check Google Drive status, locate latest backup, compare timestamps
  */
 export async function GET() {
   const session = await getServerSession(authOptions)
-  if (!session || !session.accessToken) {
+  if (!session || !isRealGoogleToken(session.accessToken)) {
     return NextResponse.json({ authenticated: false, message: "No active Google session found" })
   }
 
@@ -47,10 +114,10 @@ export async function GET() {
         lastActivityAt: lastActivity?.createdAt || null,
       },
     })
-  } catch (error: any) {
+  } catch (error: unknown) {
     console.error("[API Backup GET] Failed:", error)
     return NextResponse.json(
-      { error: "Google Drive check failed", details: error.message },
+      { error: "Google Drive check failed", details: getErrorMessage(error) },
       { status: 500 }
     )
   }
@@ -200,7 +267,7 @@ export async function POST(request: Request) {
       return NextResponse.json({ success: true, message: "Guest data successfully discarded." })
     }
 
-    if (!session.accessToken) {
+    if (!isRealGoogleToken(session.accessToken)) {
       return NextResponse.json({ error: "No active Google session found" }, { status: 401 })
     }
 
@@ -253,7 +320,7 @@ export async function POST(request: Request) {
         return NextResponse.json({ error: "No remote backup found to restore" }, { status: 404 })
       }
 
-      const backupData: any = await downloadJsonFile(session.accessToken, latestFile.id!)
+      const backupData = (await downloadJsonFile(session.accessToken, latestFile.id!)) as unknown as BackupPayload
       await importBackupPayload(backupData, session.userId)
 
       await prisma.activityLog.create({
@@ -303,7 +370,7 @@ export async function POST(request: Request) {
       }
 
       // Download remote backup and perform merging
-      const remoteData: any = await downloadJsonFile(session.accessToken, latestFile.id!)
+      const remoteData = (await downloadJsonFile(session.accessToken, latestFile.id!)) as unknown as BackupPayload
       const mergeStats = await mergeSyncPayload(remoteData, session.userId)
 
       // Export merged local state and upload back to Drive
@@ -351,10 +418,10 @@ export async function POST(request: Request) {
     }
 
     return NextResponse.json({ error: "Invalid backup action" }, { status: 400 })
-  } catch (error: any) {
+  } catch (error: unknown) {
     console.error("[API Backup POST] Operation failed:", error)
     return NextResponse.json(
-      { error: "Backup operation failed", details: error.message },
+      { error: "Backup operation failed", details: getErrorMessage(error) },
       { status: 500 }
     )
   }
@@ -362,7 +429,7 @@ export async function POST(request: Request) {
 
 // ── BACKUP PAYLOAD HELPERS ───────────────────────────────────────────────────
 
-async function exportBackupPayload() {
+async function exportBackupPayload(): Promise<BackupPayload> {
   const bills = await prisma.bill.findMany({ where: { isDeleted: false } })
   const customers = await prisma.customer.findMany()
   const settings = await prisma.setting.findMany()
@@ -378,7 +445,7 @@ async function exportBackupPayload() {
   }
 }
 
-async function importBackupPayload(payload: any, userId?: string) {
+async function importBackupPayload(payload: BackupPayload, userId?: string) {
   if (!payload || payload.version !== 1) {
     throw new Error("Invalid backup payload version")
   }
@@ -395,7 +462,7 @@ async function importBackupPayload(payload: any, userId?: string) {
     // 2. Insert Customers
     if (customers && customers.length > 0) {
       await tx.customer.createMany({
-        data: customers.map((c: any) => ({
+        data: customers.map((c) => ({
           id: c.id,
           name: c.name,
           address: c.address,
@@ -408,7 +475,7 @@ async function importBackupPayload(payload: any, userId?: string) {
     // 3. Insert Bills
     if (bills && bills.length > 0) {
       await tx.bill.createMany({
-        data: bills.map((b: any) => ({
+        data: bills.map((b) => ({
           id: b.id,
           billNumber: b.billNumber,
           billDate: b.billDate,
@@ -432,7 +499,7 @@ async function importBackupPayload(payload: any, userId?: string) {
     // 4. Insert Settings
     if (settings && settings.length > 0) {
       await tx.setting.createMany({
-        data: settings.map((s: any) => ({
+        data: settings.map((s) => ({
           id: s.id,
           key: s.key,
           value: s.value,
@@ -445,7 +512,7 @@ async function importBackupPayload(payload: any, userId?: string) {
     // 5. Insert Export History
     if (exportHistory && exportHistory.length > 0) {
       await tx.exportHistory.createMany({
-        data: exportHistory.map((eh: any) => ({
+        data: exportHistory.map((eh) => ({
           id: eh.id,
           billNumber: eh.billNumber,
           format: eh.format,
@@ -459,7 +526,7 @@ async function importBackupPayload(payload: any, userId?: string) {
   })
 }
 
-async function mergeSyncPayload(remotePayload: any, userId?: string) {
+async function mergeSyncPayload(remotePayload: BackupPayload, userId?: string) {
   if (!remotePayload || remotePayload.version !== 1) {
     throw new Error("Invalid sync payload version")
   }
@@ -619,6 +686,6 @@ async function mergeSyncPayload(remotePayload: any, userId?: string) {
   return { localUpdated, remoteUpdated, conflictsResolved }
 }
 
-function jsonSizeInBytes(obj: any) {
+function jsonSizeInBytes(obj: BackupPayload) {
   return Buffer.byteLength(JSON.stringify(obj))
 }

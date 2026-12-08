@@ -5,25 +5,37 @@ import { setupDriveStructure, uploadBinaryFile } from "@/lib/drive"
 import fs from "fs/promises"
 import path from "path"
 
+const ALLOWED_FORMATS = new Set(["PDF", "PNG", "JPG"])
+
+function isRealGoogleToken(token?: string | null): token is string {
+  return Boolean(
+    token &&
+      token !== "mock_access_token" &&
+      token !== "local_access_token"
+  )
+}
+
 export async function POST(request: Request) {
   const session = await getServerSession(authOptions)
+  const targetUserId = session?.userId || "guest"
 
   try {
     const formData = await request.formData()
-    const file = formData.get("file") as File
-    const billNumberStr = formData.get("billNumber") as string
-    const format = formData.get("format") as string // "PDF" | "PNG" | "JPG"
+    const file = formData.get("file") as File | null
+    const billNumberStr = formData.get("billNumber") as string | null
+    const format = ((formData.get("format") as string | null) || "").toUpperCase()
 
-    if (!file || !billNumberStr || !format) {
+    if (!file || !billNumberStr || !ALLOWED_FORMATS.has(format)) {
       return NextResponse.json(
-        { error: "Missing file, billNumber, or format parameters" },
+        { error: "Missing or invalid file, billNumber, or format parameters" },
         { status: 400 }
       )
     }
 
-    const billNumber = parseInt(billNumberStr)
+    const parsedBillNumber = parseInt(billNumberStr, 10)
+    const billNumber = Number.isFinite(parsedBillNumber) ? parsedBillNumber : 0
     const buffer = Buffer.from(await file.arrayBuffer())
-    const fileName = file.name
+    const fileName = path.basename(file.name)
 
     // 1. Save locally in public/exports/[format]/
     const localDir = path.join(process.cwd(), "public", "exports", format)
@@ -34,8 +46,8 @@ export async function POST(request: Request) {
     const fileUrl = `/exports/${format}/${fileName}`
     let driveFileId: string | null = null
 
-    // 2. Upload to Google Drive if session is active
-    if (session && session.accessToken) {
+    // 2. Upload to Google Drive only when a real Google OAuth token is active
+    if (isRealGoogleToken(session?.accessToken)) {
       try {
         const { subfolderIds } = await setupDriveStructure(session.accessToken)
         const targetFolderId = subfolderIds[format] // PDF, PNG, or JPG folder
@@ -50,7 +62,7 @@ export async function POST(request: Request) {
           )
           driveFileId = driveFile.id || null
         }
-      } catch (err: any) {
+      } catch (err: unknown) {
         console.error("[API Upload] Google Drive upload failed:", err)
         // Non-blocking Google Drive backup failure, continue with local success
       }
@@ -64,13 +76,14 @@ export async function POST(request: Request) {
         fileName,
         fileUrl,
         driveFileId,
+        userId: targetUserId,
       },
     })
 
     // 4. Log activity
     await prisma.activityLog.create({
       data: {
-        userId: session?.userId || null,
+        userId: targetUserId,
         action: "EXPORT_FILE",
         details: JSON.stringify({ billNumber, format, fileName, driveFileId }),
       },
@@ -82,10 +95,11 @@ export async function POST(request: Request) {
       driveFileId,
       record,
     })
-  } catch (error: any) {
+  } catch (error: unknown) {
+    const details = error instanceof Error ? error.message : String(error)
     console.error("[API Upload] Failed:", error)
     return NextResponse.json(
-      { error: "Upload failed", details: error.message },
+      { error: "Upload failed", details },
       { status: 500 }
     )
   }

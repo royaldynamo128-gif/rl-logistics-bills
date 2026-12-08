@@ -8,12 +8,12 @@ export async function POST() {
   const userId = session?.userId || "guest"
 
   try {
-    // 1. Wipe existing tables cleanly for this user/session
+    // 1. Wipe existing tables cleanly for this user/session (and orphaned legacy records)
     await prisma.$transaction([
-      prisma.bill.deleteMany({ where: { userId } }),
-      prisma.customer.deleteMany({ where: { userId } }),
-      prisma.exportHistory.deleteMany({ where: { userId } }),
-      prisma.activityLog.deleteMany({ where: { userId } }),
+      prisma.bill.deleteMany({ where: { OR: [{ userId }, { userId: null }] } }),
+      prisma.customer.deleteMany({ where: { OR: [{ userId }, { userId: null }] } }),
+      prisma.exportHistory.deleteMany({ where: { OR: [{ userId }, { userId: null }] } }),
+      prisma.activityLog.deleteMany({ where: { OR: [{ userId }, { userId: null }] } }),
     ])
 
     // 2. Seed demo data isolated to this user/session
@@ -23,10 +23,11 @@ export async function POST() {
       success: true,
       message: "Database reset and seeded with 5 customers and 25 sample bills",
     })
-  } catch (error: any) {
+  } catch (error: unknown) {
+    const details = error instanceof Error ? error.message : String(error)
     console.error("[API Bills Seed] Failed:", error)
     return NextResponse.json(
-      { error: "Failed to seed database", details: error.message },
+      { error: "Failed to seed database", details },
       { status: 500 }
     )
   }

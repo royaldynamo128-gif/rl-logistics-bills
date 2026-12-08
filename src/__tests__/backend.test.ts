@@ -41,19 +41,15 @@ vi.mock("next-auth/next", () => ({
 // 2. Import Route Handler methods
 import { GET as getBills, POST as createBill } from "../app/api/bills/route"
 import { GET as getBillId, PUT as updateBillId, DELETE as deleteBillId } from "../app/api/bills/[id]/route"
-import { GET as getCustomers, POST as createCustomer } from "../app/api/customers/route"
-import { PUT as updateCustomerId, DELETE as deleteCustomerId } from "../app/api/customers/[id]/route"
+import { POST as createCustomer } from "../app/api/customers/route"
+import { DELETE as deleteCustomerId } from "../app/api/customers/[id]/route"
 import { GET as getSettings, POST as saveSetting } from "../app/api/settings/route"
 import { GET as getExports, POST as logExport } from "../app/api/exports/route"
 import { POST as runSeed } from "../app/api/bills/seed/route"
 
 describe("RL Logistics Backend Systems Integration Tests", () => {
   beforeAll(async () => {
-    // Clear and seed database before running integration assertions
-    const seedRes = await runSeed()
-    expect(seedRes.status).toBe(200)
-
-    // Seed mock session user to satisfy database foreign key checks
+    // Seed mock session user first to satisfy database foreign key checks
     await prisma.user.upsert({
       where: { email: "testuser@rl-logistics.com" },
       update: {},
@@ -63,6 +59,10 @@ describe("RL Logistics Backend Systems Integration Tests", () => {
         email: "testuser@rl-logistics.com",
       },
     })
+
+    // Clear and seed database before running integration assertions
+    const seedRes = await runSeed()
+    expect(seedRes.status).toBe(200)
   })
 
   // ────────────────────────────────────────────────────────────────────────
@@ -70,8 +70,8 @@ describe("RL Logistics Backend Systems Integration Tests", () => {
   // ────────────────────────────────────────────────────────────────────────
   describe("Database Integrity & Seed Checks", () => {
     it("should successfully wipe and seed 25 bills and 5 customers", async () => {
-      const billCount = await prisma.bill.count({ where: { isDeleted: false } })
-      const customerCount = await prisma.customer.count()
+      const billCount = await prisma.bill.count({ where: { isDeleted: false, userId: "test-user-uuid-1234" } })
+      const customerCount = await prisma.customer.count({ where: { userId: "test-user-uuid-1234" } })
       
       expect(billCount).toBe(25)
       expect(customerCount).toBe(5)
@@ -211,8 +211,40 @@ describe("RL Logistics Backend Systems Integration Tests", () => {
       const listReq = new Request("http://localhost/api/bills?search=NEW+TEST")
       const listRes = await getBills(listReq)
       const data = await listRes.json()
-      const found = data.bills.some((b: any) => b.id === createdBillId)
+      const found = (data.bills as Array<{ id: string }>).some((b) => b.id === createdBillId)
       expect(found).toBe(false)
+    })
+
+    it("should allow creating a new bill with a previously soft-deleted bill number", async () => {
+      const payload = {
+        bill_number: 9999,
+        bill_date: "2026-07-03",
+        client_name: "REUSED BILL CLIENT",
+        vehicle_no: "WB11A-8888",
+        service_tax_payer: "consignor",
+        total_amount: 12000,
+        advance_amount: 2000,
+        balance_amount: 10000,
+        amount_in_words: "Rupees Twelve Thousand Only",
+        items: [],
+      }
+
+      const res = await createBill(
+        new Request("http://localhost/api/bills", {
+          method: "POST",
+          body: JSON.stringify(payload),
+        })
+      )
+      expect(res.status).toBe(200)
+      const body = await res.json()
+      expect(body.success).toBe(true)
+
+      // Clean up recreated bill
+      const delRes = await deleteBillId(
+        new Request(`http://localhost/api/bills/${body.id}`, { method: "DELETE" }),
+        { params: Promise.resolve({ id: body.id }) }
+      )
+      expect(delRes.status).toBe(200)
     })
   })
 
@@ -245,7 +277,7 @@ describe("RL Logistics Backend Systems Integration Tests", () => {
     it("should block deleting customer if they have active bills linked", async () => {
       // Find a customer linked to our seeded bills
       const seededBill = await prisma.bill.findFirst({
-        where: { isDeleted: false },
+        where: { isDeleted: false, userId: "test-user-uuid-1234" },
         select: { customerId: true },
       })
       expect(seededBill?.customerId).not.toBeNull()

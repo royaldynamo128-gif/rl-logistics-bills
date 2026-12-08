@@ -1,7 +1,9 @@
 import { NextResponse } from "next/server"
+import { Prisma } from "@prisma/client"
 import { getServerSession, authOptions } from "@/lib/auth-options"
 import { prisma } from "@/lib/prisma"
 import { z } from "zod"
+import { seedUserData } from "@/lib/seed-utils"
 
 // Input Validation Schemas
 const billItemSchema = z.object({
@@ -22,12 +24,10 @@ const billCreateSchema = z.object({
   service_tax_payer: z.enum(["consignor", "consignee", ""]).default(""),
   total_amount: z.coerce.number().nonnegative(),
   advance_amount: z.coerce.number().nonnegative(),
-  balance_amount: z.coerce.number().nonnegative(),
+  balance_amount: z.coerce.number().finite(),
   amount_in_words: z.string().default(""),
   items: z.array(billItemSchema),
 })
-
-import { seedUserData } from "@/lib/seed-utils"
 
 /**
  * GET: Fetch list of bills with paginated search, filter, and date-range support
@@ -54,12 +54,12 @@ export async function GET(request: Request) {
   const startDateStr = searchParams.get("startDate") || ""
   const endDateStr = searchParams.get("endDate") || ""
   const page = Math.max(1, parseInt(searchParams.get("page") || "1"))
-  const limit = Math.max(1, parseInt(searchParams.get("limit") || "50"))
+  const limit = Math.max(1, parseInt(searchParams.get("limit") || "1000"))
   const skip = (page - 1) * limit
 
   try {
     // 1. Build date range filter clause
-    let dateFilter: any = {}
+    let dateFilter: Prisma.BillWhereInput = {}
     const today = new Date()
     
     if (filter === "today") {
@@ -98,7 +98,7 @@ export async function GET(request: Request) {
     }
 
     // 2. Build complete query filter
-    const whereClause: any = {
+    const whereClause: Prisma.BillWhereInput = {
       isDeleted: false,
       userId,
       ...dateFilter,
@@ -166,10 +166,11 @@ export async function GET(request: Request) {
         totalPages: Math.ceil(totalCount / limit),
       },
     })
-  } catch (error: any) {
+  } catch (error: unknown) {
+    const details = error instanceof Error ? error.message : String(error)
     console.error("[API Bills GET] Failed:", error)
     return NextResponse.json(
-      { error: "Failed to fetch bills", details: error.message },
+      { error: "Failed to fetch bills", details },
       { status: 500 }
     )
   }
@@ -199,7 +200,7 @@ export async function POST(request: Request) {
 
     // Database Mutation Transaction
     const newBill = await prisma.$transaction(async (tx) => {
-      // 1. Enforce unique bill number check for this user
+      // 1. Enforce unique bill number check among active bills; purge soft-deleted tombstone if reusing number
       const existing = await tx.bill.findUnique({
         where: {
           billNumber_userId: {
@@ -209,7 +210,10 @@ export async function POST(request: Request) {
         },
       })
       if (existing) {
-        throw new Error(`Bill number ${val.bill_number} already exists.`)
+        if (!existing.isDeleted) {
+          throw new Error(`Bill number ${val.bill_number} already exists.`)
+        }
+        await tx.bill.delete({ where: { id: existing.id } })
       }
 
       // 2. Fetch or create Customer automatically to prevent duplicates
@@ -259,11 +263,12 @@ export async function POST(request: Request) {
     })
 
     return NextResponse.json({ success: true, id: newBill.id })
-  } catch (error: any) {
+  } catch (error: unknown) {
+    const details = error instanceof Error ? error.message : String(error)
     console.error("[API Bills POST] Failed:", error)
-    const status = error.message.includes("already exists") ? 409 : 500
+    const status = details.includes("already exists") ? 409 : 500
     return NextResponse.json(
-      { error: "Failed to create bill", details: error.message },
+      { error: "Failed to create bill", details },
       { status }
     )
   }

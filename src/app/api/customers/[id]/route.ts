@@ -71,10 +71,11 @@ export async function PUT(
     })
 
     return NextResponse.json({ success: true })
-  } catch (error: any) {
+  } catch (error: unknown) {
+    const details = error instanceof Error ? error.message : String(error)
     console.error("[API Customer PUT ID] Failed:", error)
     return NextResponse.json(
-      { error: "Failed to update customer", details: error.message },
+      { error: "Failed to update customer", details },
       { status: 500 }
     )
   }
@@ -124,10 +125,11 @@ export async function DELETE(
     })
 
     return NextResponse.json({ success: true })
-  } catch (error: any) {
+  } catch (error: unknown) {
+    const details = error instanceof Error ? error.message : String(error)
     console.error("[API Customer DELETE ID] Failed:", error)
     return NextResponse.json(
-      { error: "Failed to delete customer", details: error.message },
+      { error: "Failed to delete customer", details },
       { status: 500 }
     )
   }

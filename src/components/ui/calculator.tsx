@@ -1,7 +1,7 @@
 "use client"
 
 import * as React from "react"
-import { useState, useRef, useEffect, useCallback } from "react"
+import { useState, useRef, useEffect, useCallback, useSyncExternalStore } from "react"
 import { X, Minus, Calculator, GripVertical } from "lucide-react"
 
 interface CalculatorWindowProps {
@@ -10,6 +10,23 @@ interface CalculatorWindowProps {
 }
 
 type OperatorType = "+" | "-" | "×" | "÷" | null
+
+function subscribeViewport(callback: () => void) {
+  window.addEventListener("resize", callback)
+  return () => window.removeEventListener("resize", callback)
+}
+
+function getIsMobileSnapshot(): boolean {
+  return window.innerWidth < 768
+}
+
+function getDefaultPosition(): { x: number; y: number } {
+  if (typeof window === "undefined") return { x: 20, y: 20 }
+  return {
+    x: Math.max(20, window.innerWidth - 300 - 20),
+    y: Math.max(20, window.innerHeight - 420 - 80),
+  }
+}
 
 export function CalculatorWindow({ isOpen, onClose }: CalculatorWindowProps) {
   // Calculator state
@@ -20,10 +37,9 @@ export function CalculatorWindow({ isOpen, onClose }: CalculatorWindowProps) {
   const [expression, setExpression] = useState("")
 
   // Window position & size (desktop)
-  const [position, setPosition] = useState({ x: 0, y: 0 })
+  const [customPosition, setCustomPosition] = useState<{ x: number; y: number } | null>(null)
   const [size, setSize] = useState({ w: 280, h: 400 })
   const [minimized, setMinimized] = useState(false)
-  const [isInitialized, setIsInitialized] = useState(false)
 
   // Mobile bottom sheet
   const [sheetExpanded, setSheetExpanded] = useState(false)
@@ -37,25 +53,124 @@ export function CalculatorWindow({ isOpen, onClose }: CalculatorWindowProps) {
   const resizing = useRef(false)
   const resizeStart = useRef({ x: 0, y: 0, w: 0, h: 0 })
 
-  const isMobile = typeof window !== "undefined" && window.innerWidth < 768
+  const isMobile = useSyncExternalStore(subscribeViewport, getIsMobileSnapshot, () => false)
+  const position = customPosition ?? getDefaultPosition()
 
-  // Initialize position to bottom-right on first open
-  useEffect(() => {
-    if (isOpen && !isInitialized && typeof window !== "undefined") {
-      const vw = window.innerWidth
-      const vh = window.innerHeight
-      setPosition({
-        x: Math.max(20, vw - 300 - 20),
-        y: Math.max(20, vh - 420 - 80),
-      })
-      setIsInitialized(true)
+  const calculate = useCallback((a: number, b: number, op: OperatorType): number => {
+    switch (op) {
+      case "+": return a + b
+      case "-": return a - b
+      case "×": return a * b
+      case "÷": return b !== 0 ? a / b : NaN
+      default: return b
     }
-  }, [isOpen, isInitialized])
+  }, [])
 
-  // Keyboard support
+  const formatResult = useCallback((n: number): string => {
+    if (isNaN(n) || !isFinite(n)) return "Error"
+    return parseFloat(n.toPrecision(12)).toString()
+  }, [])
+
+  // Calculator logic
+  const handleDigit = useCallback((digit: string) => {
+    if (waitingForOperand || display === "Error") {
+      setDisplay(digit)
+      setWaitingForOperand(false)
+    } else {
+      setDisplay(display === "0" ? digit : display.length < 12 ? display + digit : display)
+    }
+  }, [waitingForOperand, display])
+
+  const handleDecimal = useCallback(() => {
+    if (waitingForOperand || display === "Error") {
+      setDisplay("0.")
+      setWaitingForOperand(false)
+      return
+    }
+    if (!display.includes(".")) {
+      setDisplay(display + ".")
+    }
+  }, [waitingForOperand, display])
+
+  const handleOperator = useCallback((op: OperatorType) => {
+    const parsed = parseFloat(display)
+    const current = Number.isFinite(parsed) ? parsed : 0
+    if (prevValue !== null && operator && !waitingForOperand) {
+      const result = calculate(prevValue, current, operator)
+      const resultStr = formatResult(result)
+      setDisplay(resultStr)
+      setPrevValue(Number.isFinite(result) ? result : null)
+      setExpression(`${resultStr} ${op}`)
+    } else {
+      setPrevValue(current)
+      setExpression(`${current} ${op}`)
+    }
+    setOperator(op)
+    setWaitingForOperand(true)
+  }, [display, prevValue, operator, waitingForOperand, calculate, formatResult])
+
+  const handleEquals = useCallback(() => {
+    if (operator && prevValue !== null) {
+      const parsed = parseFloat(display)
+      const current = Number.isFinite(parsed) ? parsed : 0
+      const result = calculate(prevValue, current, operator)
+      const resultStr = formatResult(result)
+      setExpression(`${prevValue} ${operator} ${display} =`)
+      setDisplay(resultStr)
+      setPrevValue(null)
+      setOperator(null)
+      setWaitingForOperand(true)
+    }
+  }, [operator, prevValue, display, calculate, formatResult])
+
+  const handleClear = useCallback(() => {
+    setDisplay("0")
+    setPrevValue(null)
+    setOperator(null)
+    setWaitingForOperand(false)
+    setExpression("")
+  }, [])
+
+  const handleBackspace = useCallback(() => {
+    if (waitingForOperand) return
+    if (display === "Error" || display.length === 1 || (display.length === 2 && display.startsWith("-"))) {
+      setDisplay("0")
+    } else {
+      setDisplay(display.slice(0, -1))
+    }
+  }, [waitingForOperand, display])
+
+  const handlePercent = useCallback(() => {
+    const parsed = parseFloat(display)
+    const current = Number.isFinite(parsed) ? parsed : 0
+    if (prevValue !== null) {
+      setDisplay(formatResult((prevValue * current) / 100))
+    } else {
+      setDisplay(formatResult(current / 100))
+    }
+    setWaitingForOperand(true)
+  }, [display, prevValue, formatResult])
+
+  const handleToggleSign = useCallback(() => {
+    if (display === "0" || display === "Error") return
+    setDisplay(display.startsWith("-") ? display.slice(1) : "-" + display)
+  }, [display])
+
+  // Keyboard support (only when focus is NOT in a form input/textarea/select)
   useEffect(() => {
     if (!isOpen) return
+    const isFormControl = (el: EventTarget | Element | null) => {
+      if (!(el instanceof HTMLElement)) return false
+      return (
+        el.tagName === "INPUT" ||
+        el.tagName === "TEXTAREA" ||
+        el.tagName === "SELECT" ||
+        el.isContentEditable
+      )
+    }
     const handler = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey) return
+      if (isFormControl(e.target) || isFormControl(document.activeElement)) return
       if (e.key >= "0" && e.key <= "9") handleDigit(e.key)
       else if (e.key === ".") handleDecimal()
       else if (e.key === "+") handleOperator("+")
@@ -69,7 +184,7 @@ export function CalculatorWindow({ isOpen, onClose }: CalculatorWindowProps) {
     }
     window.addEventListener("keydown", handler)
     return () => window.removeEventListener("keydown", handler)
-  }, [isOpen, display, prevValue, operator, waitingForOperand])
+  }, [isOpen, handleDigit, handleDecimal, handleOperator, handlePercent, handleEquals, handleClear, handleBackspace])
 
   // Drag handlers (desktop)
   const startDrag = useCallback((e: React.MouseEvent) => {
@@ -86,7 +201,7 @@ export function CalculatorWindow({ isOpen, onClose }: CalculatorWindowProps) {
         const dy = e.clientY - dragStart.current.y
         const newX = Math.max(0, Math.min(window.innerWidth - size.w, dragStart.current.posX + dx))
         const newY = Math.max(0, Math.min(window.innerHeight - 48, dragStart.current.posY + dy))
-        setPosition({ x: newX, y: newY })
+        setCustomPosition({ x: newX, y: newY })
       }
       if (resizing.current) {
         const dx = e.clientX - resizeStart.current.x
@@ -108,103 +223,6 @@ export function CalculatorWindow({ isOpen, onClose }: CalculatorWindowProps) {
       window.removeEventListener("mouseup", onMouseUp)
     }
   }, [size.w])
-
-  // Calculator logic
-  const handleDigit = (digit: string) => {
-    if (waitingForOperand) {
-      setDisplay(digit)
-      setWaitingForOperand(false)
-    } else {
-      setDisplay(display === "0" ? digit : display.length < 12 ? display + digit : display)
-    }
-  }
-
-  const handleDecimal = () => {
-    if (waitingForOperand) {
-      setDisplay("0.")
-      setWaitingForOperand(false)
-      return
-    }
-    if (!display.includes(".")) {
-      setDisplay(display + ".")
-    }
-  }
-
-  const handleOperator = (op: OperatorType) => {
-    const current = parseFloat(display)
-    if (prevValue !== null && operator && !waitingForOperand) {
-      const result = calculate(prevValue, current, operator)
-      const resultStr = formatResult(result)
-      setDisplay(resultStr)
-      setPrevValue(result)
-      setExpression(`${resultStr} ${op}`)
-    } else {
-      setPrevValue(current)
-      setExpression(`${display} ${op}`)
-    }
-    setOperator(op)
-    setWaitingForOperand(true)
-  }
-
-  const calculate = (a: number, b: number, op: OperatorType): number => {
-    switch (op) {
-      case "+": return a + b
-      case "-": return a - b
-      case "×": return a * b
-      case "÷": return b !== 0 ? a / b : 0
-      default: return b
-    }
-  }
-
-  const formatResult = (n: number): string => {
-    if (isNaN(n) || !isFinite(n)) return "Error"
-    const str = parseFloat(n.toPrecision(12)).toString()
-    return str
-  }
-
-  const handleEquals = () => {
-    if (operator && prevValue !== null) {
-      const current = parseFloat(display)
-      const result = calculate(prevValue, current, operator)
-      const resultStr = formatResult(result)
-      setExpression(`${prevValue} ${operator} ${display} =`)
-      setDisplay(resultStr)
-      setPrevValue(null)
-      setOperator(null)
-      setWaitingForOperand(true)
-    }
-  }
-
-  const handleClear = () => {
-    setDisplay("0")
-    setPrevValue(null)
-    setOperator(null)
-    setWaitingForOperand(false)
-    setExpression("")
-  }
-
-  const handleBackspace = () => {
-    if (waitingForOperand) return
-    if (display.length === 1 || (display.length === 2 && display.startsWith("-"))) {
-      setDisplay("0")
-    } else {
-      setDisplay(display.slice(0, -1))
-    }
-  }
-
-  const handlePercent = () => {
-    const current = parseFloat(display)
-    if (prevValue !== null) {
-      setDisplay(formatResult((prevValue * current) / 100))
-    } else {
-      setDisplay(formatResult(current / 100))
-    }
-    setWaitingForOperand(true)
-  }
-
-  const handleToggleSign = () => {
-    setDisplay(display.startsWith("-") ? display.slice(1) : "-" + display)
-  }
 
   if (!isOpen) return null
 
@@ -256,9 +274,9 @@ export function CalculatorWindow({ isOpen, onClose }: CalculatorWindowProps) {
   // ========================
   // MOBILE BOTTOM SHEET
   // ========================
-  if (typeof window !== "undefined" && window.innerWidth < 768) {
+  if (isMobile) {
     return (
-      <div className="fixed inset-x-0 bottom-0 z-50 flex flex-col" style={{ touchAction: "none" }}>
+      <div className="no-print fixed inset-x-0 bottom-0 z-50 flex flex-col" style={{ touchAction: "none" }}>
         {/* Backdrop */}
         <div
           className="absolute inset-0 -top-full bg-black/20 backdrop-blur-sm"
@@ -282,6 +300,7 @@ export function CalculatorWindow({ isOpen, onClose }: CalculatorWindowProps) {
             <div className="flex items-center gap-2">
               <div className="w-10 h-1 rounded-full bg-zinc-600 mx-auto" />
               <button
+                type="button"
                 onClick={(e) => { e.stopPropagation(); onClose() }}
                 className="p-1.5 rounded-full bg-zinc-800 hover:bg-zinc-700 text-zinc-400 hover:text-zinc-200 transition-colors cursor-pointer"
               >
@@ -304,8 +323,8 @@ export function CalculatorWindow({ isOpen, onClose }: CalculatorWindowProps) {
             <div className="grid grid-cols-4 gap-2 auto-rows-[56px]">
               {buttons.flat().map((btn, i) => (
                 btn.wide
-                  ? <button key={i} onClick={btn.action} className={btn.style + " col-span-2"} style={{ gridColumn: "span 2" }}>{btn.label}</button>
-                  : <button key={i} onClick={btn.action} className={btn.style}>{btn.label}</button>
+                  ? <button key={i} type="button" onClick={btn.action} className={btn.style + " col-span-2"} style={{ gridColumn: "span 2" }}>{btn.label}</button>
+                  : <button key={i} type="button" onClick={btn.action} className={btn.style}>{btn.label}</button>
               ))}
             </div>
           </div>
@@ -321,7 +340,7 @@ export function CalculatorWindow({ isOpen, onClose }: CalculatorWindowProps) {
     <div
       ref={windowRef}
       id="calculator-window"
-      className="fixed z-50 flex flex-col rounded-2xl overflow-hidden shadow-2xl shadow-black/70 border border-zinc-700/60 bg-zinc-900"
+      className="no-print fixed z-50 flex flex-col rounded-2xl overflow-hidden shadow-2xl shadow-black/70 border border-zinc-700/60 bg-zinc-900"
       style={{
         left: position.x,
         top: position.y,
@@ -343,6 +362,7 @@ export function CalculatorWindow({ isOpen, onClose }: CalculatorWindowProps) {
         </div>
         <div className="flex items-center gap-1">
           <button
+            type="button"
             onMouseDown={(e) => e.stopPropagation()}
             onClick={() => setMinimized(!minimized)}
             className="h-5 w-5 rounded-full flex items-center justify-center bg-yellow-500/20 hover:bg-yellow-500/40 text-yellow-400 transition-colors cursor-pointer"
@@ -351,6 +371,7 @@ export function CalculatorWindow({ isOpen, onClose }: CalculatorWindowProps) {
             <Minus className="h-2.5 w-2.5" />
           </button>
           <button
+            type="button"
             onMouseDown={(e) => e.stopPropagation()}
             onClick={onClose}
             className="h-5 w-5 rounded-full flex items-center justify-center bg-red-500/20 hover:bg-red-500/50 text-red-400 transition-colors cursor-pointer"
@@ -380,6 +401,7 @@ export function CalculatorWindow({ isOpen, onClose }: CalculatorWindowProps) {
                   return (
                     <button
                       key={`${ri}-${bi}`}
+                      type="button"
                       onClick={btn.action}
                       className={btn.style + " col-span-2"}
                       style={{ gridColumn: "span 2" }}
@@ -391,6 +413,7 @@ export function CalculatorWindow({ isOpen, onClose }: CalculatorWindowProps) {
                 return (
                   <button
                     key={`${ri}-${bi}`}
+                    type="button"
                     onClick={btn.action}
                     className={btn.style}
                   >

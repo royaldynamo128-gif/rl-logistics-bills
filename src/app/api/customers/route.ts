@@ -29,10 +29,11 @@ export async function GET(request: Request) {
     })
 
     return NextResponse.json({ customers })
-  } catch (error: any) {
+  } catch (error: unknown) {
+    const details = error instanceof Error ? error.message : String(error)
     console.error("[API Customers GET] Failed:", error)
     return NextResponse.json(
-      { error: "Failed to fetch customers", details: error.message },
+      { error: "Failed to fetch customers", details },
       { status: 500 }
     )
   }
@@ -85,10 +86,11 @@ export async function POST(request: Request) {
     })
 
     return NextResponse.json({ success: true, customer })
-  } catch (error: any) {
+  } catch (error: unknown) {
+    const details = error instanceof Error ? error.message : String(error)
     console.error("[API Customers POST] Failed:", error)
     return NextResponse.json(
-      { error: "Failed to create customer", details: error.message },
+      { error: "Failed to create customer", details },
       { status: 500 }
     )
   }

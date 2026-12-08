@@ -1,4 +1,8 @@
 export function numberToWordsIndian(num: number): string {
+  if (!Number.isFinite(num) || num <= 0) {
+    return "Rupees Zero Only";
+  }
+
   const roundedTotal = Math.round(num * 100) / 100;
   const rupees = Math.floor(roundedTotal);
   const paise = Math.round((roundedTotal - rupees) * 100);

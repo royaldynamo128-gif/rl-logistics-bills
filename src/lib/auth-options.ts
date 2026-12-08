@@ -86,9 +86,11 @@ export const authOptions: NextAuthOptions = {
 }
 
 import { Session } from "next-auth"
-import { getServerSession as nextAuthGetServerSession } from "next-auth/next"
 
-export async function getServerSession(...args: any[]): Promise<Session | null> {
+let localUserEnsured = false
+
+export async function getServerSession(..._args: unknown[]): Promise<Session | null> {
+  void _args
   // Return expected test session when running backend integration tests
   if (process.env.VITEST === "true") {
     return {
@@ -102,36 +104,34 @@ export async function getServerSession(...args: any[]): Promise<Session | null> 
     }
   }
 
-  if (process.env.NODE_ENV !== "production" && process.env.DEVELOPMENT_AUTH_BYPASS === "true") {
-    const mockEmail = "royaldynamo64@gmail.com"
-    let user = await prisma.user.findUnique({
-      where: { email: mockEmail },
-    })
-    
-    if (!user) {
-      user = await prisma.user.create({
-        data: {
-          id: "mock-developer-user-id",
-          email: mockEmail,
-          name: "Royaldynamo User",
-          image: "https://api.dicebear.com/7.x/initials/svg?seed=RU",
+  // Ensure local-user exists in SQLite so foreign-key relations (Bill, ActivityLog) never fail on fresh DBs
+  if (!localUserEnsured) {
+    try {
+      await prisma.user.upsert({
+        where: { id: "local-user" },
+        update: {},
+        create: {
+          id: "local-user",
+          name: "Owner",
+          email: "local@rl-logistics.com",
         },
       })
-    }
-
-    return {
-      user: {
-        name: user.name,
-        email: user.email,
-        image: user.image,
-      },
-      accessToken: "mock_access_token",
-      userId: user.id,
-      expires: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString(),
+      localUserEnsured = true
+    } catch {
+      // Allow routes to proceed cleanly even if DB init is deferred
     }
   }
-  
-  // @ts-ignore
-  return nextAuthGetServerSession(...(args.length > 0 ? args : [authOptions]))
+
+  // Local-first mode: bypass external login and serve local SQLite workspace
+  return {
+    user: {
+      name: "Owner",
+      email: "local@rl-logistics.com",
+      image: null,
+    },
+    accessToken: "local_access_token",
+    userId: "local-user",
+    expires: new Date(Date.now() + 365 * 24 * 60 * 60 * 1000).toISOString(),
+  }
 }
 

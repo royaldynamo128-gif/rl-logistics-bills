@@ -21,7 +21,7 @@ const billUpdateSchema = z.object({
   service_tax_payer: z.enum(["consignor", "consignee", ""]).default(""),
   total_amount: z.coerce.number().nonnegative(),
   advance_amount: z.coerce.number().nonnegative(),
-  balance_amount: z.coerce.number().nonnegative(),
+  balance_amount: z.coerce.number().finite(),
   amount_in_words: z.string().default(""),
   items: z.array(billItemSchema),
 })
@@ -61,10 +61,11 @@ export async function GET(
       amount_in_words: bill.amountInWords,
       items_json: bill.itemsJson,
     })
-  } catch (error: any) {
+  } catch (error: unknown) {
+    const details = error instanceof Error ? error.message : String(error)
     console.error("[API Bill GET ID] Failed:", error)
     return NextResponse.json(
-      { error: "Failed to fetch bill", details: error.message },
+      { error: "Failed to fetch bill", details },
       { status: 500 }
     )
   }
@@ -104,7 +105,7 @@ export async function PUT(
     const val = result.data
 
     await prisma.$transaction(async (tx) => {
-      // 1. Check duplicate bill number (excluding current bill) for this user
+      // 1. Check duplicate bill number among active bills; purge soft-deleted tombstone if reusing number
       const existing = await tx.bill.findUnique({
         where: {
           billNumber_userId: {
@@ -114,7 +115,10 @@ export async function PUT(
         },
       })
       if (existing && existing.id !== id) {
-        throw new Error(`Bill number ${val.bill_number} is already assigned to another bill.`)
+        if (!existing.isDeleted) {
+          throw new Error(`Bill number ${val.bill_number} is already assigned to another bill.`)
+        }
+        await tx.bill.delete({ where: { id: existing.id } })
       }
 
       // 2. Fetch or create Customer automatically
@@ -162,11 +166,12 @@ export async function PUT(
     })
 
     return NextResponse.json({ success: true })
-  } catch (error: any) {
+  } catch (error: unknown) {
+    const details = error instanceof Error ? error.message : String(error)
     console.error("[API Bill PUT ID] Failed:", error)
-    const status = error.message.includes("already assigned") ? 409 : 500
+    const status = details.includes("already assigned") ? 409 : 500
     return NextResponse.json(
-      { error: "Failed to update bill", details: error.message },
+      { error: "Failed to update bill", details },
       { status }
     )
   }
@@ -212,10 +217,11 @@ export async function DELETE(
     })
 
     return NextResponse.json({ success: true })
-  } catch (error: any) {
+  } catch (error: unknown) {
+    const details = error instanceof Error ? error.message : String(error)
     console.error("[API Bill DELETE ID] Failed:", error)
     return NextResponse.json(
-      { error: "Failed to delete bill", details: error.message },
+      { error: "Failed to delete bill", details },
       { status: 500 }
     )
   }

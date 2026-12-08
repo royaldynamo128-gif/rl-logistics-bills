@@ -1,7 +1,6 @@
 "use client"
 
 import { useEffect, useRef, useCallback } from "react"
-import { toast } from "sonner"
 
 export interface DriveServiceOptions {
   /** Called when a backup JSON blob is ready to upload */
@@ -12,6 +11,14 @@ export interface DriveServiceOptions {
   accessToken?: string | null
 }
 
+function isRealGoogleToken(token?: string | null): token is string {
+  return Boolean(
+    token &&
+      token !== "mock_access_token" &&
+      token !== "local_access_token"
+  )
+}
+
 export function useDriveBackgroundService(options: DriveServiceOptions) {
   const { accessToken, onRestoreData } = options
   const initialized = useRef(false)
@@ -20,7 +27,7 @@ export function useDriveBackgroundService(options: DriveServiceOptions) {
    * Synchronize local DB state with Google Drive backup
    */
   const triggerSync = useCallback(async () => {
-    if (!accessToken || accessToken === "mock_access_token") return
+    if (!isRealGoogleToken(accessToken)) return
 
     try {
       const res = await fetch("/api/backup", {
@@ -31,18 +38,17 @@ export function useDriveBackgroundService(options: DriveServiceOptions) {
 
       if (!res.ok) throw new Error(await res.text())
       const data = await res.json()
-      
+
       console.info("[Drive Service] Sync completed:", data)
-      
+
       if (data.status === "SYNCED" && onRestoreData) {
-        // Fetch freshly merged bills from API
         const billsRes = await fetch("/api/bills")
         if (billsRes.ok) {
           const { bills } = await billsRes.json()
           onRestoreData(JSON.stringify(bills))
         }
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.warn("[Drive Service] Sync error:", err)
     }
   }, [accessToken, onRestoreData])
@@ -56,13 +62,11 @@ export function useDriveBackgroundService(options: DriveServiceOptions) {
     ): Promise<void> => {
       if (!accessToken || accessToken === "mock_access_token") return
       try {
-        // Auto-detect format from file extension if not provided
         const ext = filename.split(".").pop()?.toUpperCase() || "PDF"
         const finalFormat = format || ((ext === "JPEG" ? "JPG" : ext) as "PDF" | "PNG" | "JPG")
 
-        // Auto-detect bill number from digits in filename if not provided
         const match = filename.match(/\d+/)
-        const finalBillNumber = billNumber !== undefined ? billNumber : (match ? parseInt(match[0]) : 0)
+        const finalBillNumber = billNumber !== undefined ? billNumber : (match ? parseInt(match[0], 10) : 0)
 
         const formData = new FormData()
         formData.append("file", blob, filename)
@@ -76,9 +80,9 @@ export function useDriveBackgroundService(options: DriveServiceOptions) {
 
         if (!res.ok) throw new Error(await res.text())
         const data = await res.json()
-        console.info(`[Drive Service] Export uploaded: ${filename}`, data)
-      } catch (err: any) {
-        console.warn(`[Drive Service] Failed to upload export ${filename}:`, err)
+        console.info(`[Drive Service] Export saved: ${filename}`, data)
+      } catch (err: unknown) {
+        console.warn(`[Drive Service] Failed to save export ${filename}:`, err)
       }
     },
     [accessToken]
@@ -86,7 +90,7 @@ export function useDriveBackgroundService(options: DriveServiceOptions) {
 
   // Initialize sync on login
   useEffect(() => {
-    if (!accessToken || accessToken === "mock_access_token" || initialized.current) return
+    if (!isRealGoogleToken(accessToken) || initialized.current) return
     initialized.current = true
 
     const init = async () => {
@@ -97,7 +101,7 @@ export function useDriveBackgroundService(options: DriveServiceOptions) {
 
   // Auto-sync every 5 minutes
   useEffect(() => {
-    if (!accessToken || accessToken === "mock_access_token") return
+    if (!isRealGoogleToken(accessToken)) return
     const interval = setInterval(() => {
       triggerSync()
     }, 5 * 60 * 1000)
@@ -107,6 +111,6 @@ export function useDriveBackgroundService(options: DriveServiceOptions) {
   return {
     triggerBackup: triggerSync,
     uploadExport: uploadExportedFile,
-    isFolderLinked: () => true, // managed server side
+    isFolderLinked: () => isRealGoogleToken(accessToken),
   }
 }

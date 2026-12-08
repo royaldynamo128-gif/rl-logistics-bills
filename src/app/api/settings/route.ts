@@ -16,10 +16,11 @@ export async function GET() {
     })
 
     return NextResponse.json({ settings })
-  } catch (error: any) {
+  } catch (error: unknown) {
+    const details = error instanceof Error ? error.message : String(error)
     console.error("[API Settings GET] Failed:", error)
     return NextResponse.json(
-      { error: "Failed to fetch settings", details: error.message },
+      { error: "Failed to fetch settings", details },
       { status: 500 }
     )
   }
@@ -63,10 +64,11 @@ export async function POST(request: Request) {
     })
 
     return NextResponse.json({ success: true, setting })
-  } catch (error: any) {
+  } catch (error: unknown) {
+    const details = error instanceof Error ? error.message : String(error)
     console.error("[API Settings POST] Failed:", error)
     return NextResponse.json(
-      { error: "Failed to update setting", details: error.message },
+      { error: "Failed to update setting", details },
       { status: 500 }
     )
   }

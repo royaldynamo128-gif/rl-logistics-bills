@@ -6,14 +6,21 @@ export async function seedUserData(userId: string) {
     if (userId) {
       const email = userId === "test-user-uuid-1234"
         ? "testuser@rl-logistics.com"
-        : (userId === "guest" ? "guest@local" : `${userId}@test.com`)
+        : userId === "local-user"
+          ? "local@rl-logistics.com"
+          : (userId === "guest" ? "guest@local" : `${userId}@test.com`)
+      const name = userId === "local-user"
+        ? "Owner"
+        : userId === "guest"
+          ? "Guest User"
+          : `Test User ${userId}`
       await tx.user.upsert({
         where: { id: userId },
-        update: { email },
+        update: { email, name },
         create: {
           id: userId,
           email,
-          name: userId === "guest" ? "Guest User" : `Test User ${userId}`,
+          name,
         },
       })
     }
@@ -39,6 +46,11 @@ export async function seedUserData(userId: string) {
             address: `${name}\nIndustrial Area Phase 2, Kolkata`,
             userId,
           },
+        })
+      } else if (!c.userId) {
+        c = await tx.customer.update({
+          where: { id: c.id },
+          data: { userId },
         })
       }
       customers.push(c)
@@ -94,6 +106,11 @@ export async function seedUserData(userId: string) {
             customerId: customer.id,
             userId,
           },
+        })
+      } else if (!existing.customerId) {
+        await tx.bill.update({
+          where: { id: existing.id },
+          data: { customerId: customer.id },
         })
       }
     }

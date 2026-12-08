@@ -22,10 +22,11 @@ export async function GET() {
     })
 
     return NextResponse.json({ exports })
-  } catch (error: any) {
+  } catch (error: unknown) {
+    const details = error instanceof Error ? error.message : String(error)
     console.error("[API Exports GET] Failed:", error)
     return NextResponse.json(
-      { error: "Failed to fetch export history", details: error.message },
+      { error: "Failed to fetch export history", details },
       { status: 500 }
     )
   }
@@ -69,10 +70,11 @@ export async function POST(request: Request) {
     })
 
     return NextResponse.json({ success: true, record })
-  } catch (error: any) {
+  } catch (error: unknown) {
+    const details = error instanceof Error ? error.message : String(error)
     console.error("[API Exports POST] Failed:", error)
     return NextResponse.json(
-      { error: "Failed to log export", details: error.message },
+      { error: "Failed to log export", details },
       { status: 500 }
     )
   }

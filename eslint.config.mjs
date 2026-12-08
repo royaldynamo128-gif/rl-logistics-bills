@@ -15,6 +15,10 @@ const eslintConfig = defineConfig([
     "out/**",
     "build/**",
     "next-env.d.ts",
+    "storybook-static/**",
+    "backstop_data/**",
+    "playwright-report/**",
+    "test-results/**",
   ]),
   ...storybook.configs["flat/recommended"]
 ]);

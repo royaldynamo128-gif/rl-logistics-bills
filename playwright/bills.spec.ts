@@ -65,7 +65,53 @@ test.describe("R. L. Logistics Transport Bill App E2E Suite", () => {
     await expect(balanceBox).toContainText("15,000.00");
   });
 
-  test("should support CRUD flow - save, reload, edit, and delete bills", async ({ page }) => {
+  test("should render without network 500 errors and render print layout cleanly", async ({ page }) => {
+    const failedResponses: string[] = [];
+    page.on("response", (res) => {
+      if (res.status() >= 500) {
+        failedResponses.push(`${res.status()} ${res.url()}`);
+      }
+    });
+
+    await page.reload({ waitUntil: "networkidle" });
+    expect(failedResponses).toEqual([]);
+
+    // Emulate print media and verify #print-area is visible with non-zero A4 layout
+    await page.emulateMedia({ media: "print" });
+    const printMetrics = await page.evaluate(() => {
+      const pa = document.getElementById("print-area");
+      const firstPage = pa?.querySelector(".print-page");
+      const rect = firstPage?.getBoundingClientRect();
+      return {
+        display: pa ? getComputedStyle(pa).display : null,
+        width: rect?.width ?? 0,
+        height: rect?.height ?? 0,
+      };
+    });
+    await page.emulateMedia({ media: "screen" });
+
+    expect(printMetrics.display).toBe("block");
+    expect(printMetrics.width).toBeGreaterThan(500);
+    expect(printMetrics.height).toBeGreaterThan(800);
+  });
+
+  test("should not let open calculator steal keyboard input from form fields", async ({ page }) => {
+    const viewportWidth = page.viewportSize()?.width ?? 1280;
+    test.skip(viewportWidth < 768, "Desktop floating calculator only coexists with form focus on >= 768px viewports");
+
+    await page.locator("#header-calculator-btn").click();
+    await expect(page.locator("#calculator-window")).toBeVisible();
+
+    const vehicleInput = page.locator("#input-vehicle-no");
+    await vehicleInput.click();
+    await vehicleInput.fill("");
+    await page.keyboard.type("MH12/34");
+    await expect(vehicleInput).toHaveValue("MH12/34");
+
+    await page.locator("#header-calculator-btn").click();
+  });
+
+  test("should support CRUD flow - save, reload, edit, manual total, and delete bills", async ({ page }) => {
     // Generate unique bill number to avoid conflicts
     const uniqueBillNo = Math.floor(1700 + Math.random() * 8000);
     
@@ -85,6 +131,10 @@ test.describe("R. L. Logistics Transport Bill App E2E Suite", () => {
     const saveResponsePromise = page.waitForResponse("**/api/bills");
     await saveBtn.click();
     await saveResponsePromise;
+
+    // Saving a new bill must preserve its bill number while switching to Edit mode
+    await expect(page.locator("#input-bill-number")).toHaveValue(String(uniqueBillNo));
+    await expect(page.locator("form h2")).toContainText(`Edit Bill #${uniqueBillNo}`);
 
     // Expand the ledger if it is collapsed so that the saved bill is visible
     const ledgerToggle = page.locator("button:has-text('View Previous Bills Ledger')");
@@ -116,13 +166,14 @@ test.describe("R. L. Logistics Transport Bill App E2E Suite", () => {
     await expect(page.locator("#input-client-name")).toContainText("ACME INDUSTRIAL SUPPLIES");
     await expect(page.locator("#input-vehicle-no")).toHaveValue("MH-46-XY-9999");
 
-    // Modify vehicle number and update
+    // Modify vehicle number & manual total and update
     await page.locator("#input-vehicle-no").fill("MH-46-XY-8888");
+    await page.locator("#input-total-amount").fill("17500");
     const updateResponsePromise = page.waitForResponse("**/api/bills/*");
     await saveBtn.click();
     await updateResponsePromise;
 
-    // Reload layout and check if updated value persists
+    // Reload layout and check if updated value & manual total persist
     await page.locator("button:has-text('New')").click({ force: true });
     if (await ledgerToggle.count() > 0) {
       await ledgerToggle.scrollIntoViewIfNeeded();
@@ -131,5 +182,15 @@ test.describe("R. L. Logistics Transport Bill App E2E Suite", () => {
     await billCard.scrollIntoViewIfNeeded();
     await billCard.click();
     await expect(page.locator("#input-vehicle-no")).toHaveValue("MH-46-XY-8888");
+    await expect(page.locator("#input-total-amount")).toHaveValue("17500");
+
+    // Delete the test bill cleanly
+    page.once("dialog", (d) => d.accept());
+    const deleteBtn = page.locator("button:has-text('Delete Bill')");
+    await deleteBtn.evaluate((el) => el.scrollIntoView({ block: "center", behavior: "instant" }));
+    const deleteResponsePromise = page.waitForResponse((r) => r.url().includes("/api/bills/") && r.request().method() === "DELETE");
+    await deleteBtn.click();
+    const delRes = await deleteResponsePromise;
+    expect(delRes.status()).toBe(200);
   });
 });
